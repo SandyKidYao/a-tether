@@ -3,7 +3,7 @@ import { Agent, request as httpRequest, type IncomingHttpHeaders } from "node:ht
 import { hostname } from "node:os";
 import type { Readable } from "node:stream";
 import { brotliCompressSync, constants as zlib, createBrotliDecompress } from "node:zlib";
-import { foreignReply, header, hostLabel, messages, protocol, versionMismatch, type Code } from "../shared/protocol.ts";
+import { errorMessage, foreignReply, header, hostLabel, messages, protocol, versionMismatch, type Code } from "../shared/protocol.ts";
 import { loadSettings } from "../shared/settings.ts";
 import { version } from "../shared/version.ts";
 
@@ -18,9 +18,7 @@ const shared: Shared = ((globalThis as Record<symbol, unknown>)[slot] as Shared 
     agent: new Agent({keepAlive: true, keepAliveMsecs: 10_000, maxFreeSockets: 4})} satisfies Shared);
 const identity = {[header.client]: shared.id, [header.host]: hostLabel(hostname())};
 
-export function errorMessage(code: unknown) {
-  return typeof code === "string" && Object.hasOwn(messages, code) ? messages[code as Code] : messages.backend;
-}
+export {errorMessage};
 // transient: the transport failed, and the same request may work on another connection.
 // code names what C or the transport said, when it is one of the protocol's codes.
 // absent: C's service is not what answers where client.url points. Nothing listens
@@ -110,7 +108,7 @@ export function request(path: string, options: Options = {}, retried = false): P
       if (status >= 400) {
         return void json().then(data => {
           const code = typeof data?.code === "string" && Object.hasOwn(messages, data.code) ? data.code as Code : undefined;
-          reject(new LinkError(errorMessage(code), code === "stalled", code));
+          reject(new LinkError(errorMessage(code, data?.backend), code === "stalled", code));
         }, reject);
       }
       resolve({status, headers: res.headers, body, json, close});

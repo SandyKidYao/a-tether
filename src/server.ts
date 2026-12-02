@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { claudeCode } from "./backends/claude-code/index.ts";
+import { codex } from "./backends/codex/index.ts";
+import { combine } from "./backends/combined.ts";
 import { execFileSync } from "node:child_process";
 import { runServer } from "./server/http.ts";
 import { tuiConsole } from "./server/tui.ts";
@@ -53,7 +55,8 @@ function main(args: string[]) {
     ].join("\n"));
   }
   const {host, port} = settings.server;
-  return runServer(claudeCode, {token, host, port, console: tui ? tuiConsole({token, fresh, host, port}) : undefined});
+  // Claude Code first: its default model is C's recommendation when it is logged in.
+  return runServer(combine([claudeCode, codex]), {token, host, port, console: tui ? tuiConsole({token, fresh, host, port}) : undefined});
 }
 
 try {

@@ -9,7 +9,7 @@ import {existsSync, readFileSync} from "node:fs";
 import {request as httpRequest} from "node:http";
 import {connect, createServer} from "node:net";
 import {brotliCompressSync} from "node:zlib";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -17,6 +17,8 @@ import {setTimeout as delay} from "node:timers/promises";
 import {isRetryableAssistantError, normalizeContext, type AssistantMessage, type Message, type Model} from "@earendil-works/pi-ai";
 import type {Backend} from "../src/backends/backend.ts";
 import {claudeCode} from "../src/backends/claude-code/index.ts";
+import {codex} from "../src/backends/codex/index.ts";
+import {combine} from "../src/backends/combined.ts";
 import {diagnose} from "../src/client/doctor.ts";
 import {Link, link} from "../src/client/link.ts";
 import {remoteStream} from "../src/frontends/pi/extension.ts";
@@ -72,11 +74,11 @@ async function place(t: TestContext, server: Record<string, unknown> = {}): Prom
   return {dir, port, token, proxy, log};
 }
 // A full C in this process. Stopped when the test ends, or earlier through `stop`.
-async function startC(t: TestContext, at: Place) {
+async function startC(t: TestContext, at: Place, backend: Backend = claudeCode) {
   let monitor!: Monitor, halt!: () => void;
   let ready!: () => void;
   const started = new Promise<void>(resolve => { ready = resolve; });
-  const running = runServer(claudeCode, {token: at.token, host: "127.0.0.1", port: at.port, console: (m, s) => {
+  const running = runServer(backend, {token: at.token, host: "127.0.0.1", port: at.port, console: (m, s) => {
     monitor = m; halt = s; ready();
     return () => {};
   }});
@@ -355,7 +357,7 @@ test("S10: the link check tells a link that stalls larger requests from a health
   await startC(t, at);
   const healthy = await diagnose();
   assert.equal(healthy.ok, true);
-  assert.match(healthy.lines[0], /C 上的 Claude Code 已登录 · A \d+\.\d+\.\d+，C \d+\.\d+\.\d+/);
+  assert.match(healthy.lines[0], /C 上：Claude Code 已登录 · A \d+\.\d+\.\d+，C \d+\.\d+\.\d+/);
   assert.match(healthy.lines.join("\n"), /延迟：平均 .*上行（A→C）：16 KB .*下行（C→A）：16 KB /s);
   assert.ok(!healthy.lines.join("\n").includes("⚠"), healthy.lines.join("\n"));
   // Every connection stops for a while once it carries more than a small packet.
@@ -387,7 +389,7 @@ test("S11: the status line says what the link is doing", () => {
   l.state = "version";
   assert.match(l.text(), /✕ 与 C 版本不一致/);
   l.state = "login";
-  assert.match(l.text(), /✕ C 上的 Claude Code 未登录/);
+  assert.match(l.text(), /✕ C 上的模型 CLI 都未登录/);
   // A request in flight takes the line over.
   l.state = "ok";
   l.busy({kind: "reconnecting", since: now - 12_000});
@@ -489,4 +491,30 @@ test("C's stores: histories are resolved by digest, replies replayed, and both a
   assert.equal(turns.get("other-id"), undefined);
   assert.equal(turns.get(done.entry.id), undefined);
   assert.equal(turns.get(running.entry.id), running, "a running turn is never swept");
+});
+
+test("a GPT reply on Codex survives a broken link the same way", {timeout: 60000}, async t => {
+  const at = await place(t, {codex: fileURLToPath(new URL("./fixtures/codex.mjs", import.meta.url))});
+  const home = join(at.dir, ".codex");
+  await mkdir(home);
+  await writeFile(join(home, "auth.json"), "{}");
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; });
+  const {monitor} = await startC(t, at, combine([claudeCode, codex]));
+  const {request} = await import("../src/client/http.ts");
+  const models: Model<string>[] = await (await request("/v1/models", {timeout: 20_000})).json();
+  const gpt = models.find(m => m.id === "gpt-test-1")!;
+  const replies = remoteStream(gpt, context([user("DRIP 30")]), {});
+  let text = "", cut = false;
+  for await (const event of replies) {
+    if (event.type !== "text_delta") continue;
+    text += event.delta;
+    if (!cut && text.includes("d5")) { cut = true; at.proxy.down(); setTimeout(() => at.proxy.up(), 1500); }
+  }
+  const final = await replies.result();
+  const expected = Array.from({length: 30}, (_, i) => "d" + i).join("");
+  assert.equal(final.stopReason, "stop", final.errorMessage);
+  assert.equal(text, expected, "every delta arrives once, in order");
+  assert.deepEqual(ended(monitor), [], "the broken link ended no Codex process");
 });

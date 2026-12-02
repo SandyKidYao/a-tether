@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { request } from "../../client/http.ts";
 import { displayPath, loadSettings, saveToken } from "../../shared/settings.ts";
 import { isVersionFlag, version } from "../../shared/version.ts";
 
@@ -31,10 +32,23 @@ export function findPi(env: NodeJS.ProcessEnv = process.env, configured = loadSe
   }
 }
 
-export function piArgs(args: string[]) {
+// Whether Pi will start a session that needs a model, and the user chose none.
+export function wantsModel(args: string[]) {
+  return !(args.length && subcommands.has(args[0])) && !args.some(arg => arg === "--model" || arg.startsWith("--model="));
+}
+// recommended is C's first model, used when the user chose none. Without it Pi picks.
+export function piArgs(args: string[], recommended?: string) {
   if (args.length && subcommands.has(args[0])) return args;
-  const hasModel = args.some(arg => arg === "--model" || arg.startsWith("--model="));
-  return ["-e", extension, ...(hasModel ? [] : ["--model", "a-tether/default"]), ...args];
+  return ["-e", extension, ...(wantsModel(args) && recommended ? ["--model", "a-tether/" + recommended] : []), ...args];
+}
+// C lists its recommended model first. A C that cannot be reached within a few seconds
+// leaves the choice to Pi, whose footer then says what is wrong with the link.
+export async function recommendedModel(timeout = 3000) {
+  try {
+    const models = await (await request("/v1/models", {timeout})).json();
+    const id = Array.isArray(models) ? models[0]?.id : undefined;
+    return typeof id === "string" && /^[\w.:@/-]{1,64}$/.test(id) ? id : undefined;
+  } catch { return undefined; }
 }
 
 export function login(args: string[]) {
@@ -57,7 +71,7 @@ export function versions(pi: string | undefined) {
   return [...lines, output ? "pi " + output : "pi 版本未知（pi --version 运行失败）"];
 }
 
-function main() {
+async function main() {
   const argv = process.argv.slice(2);
   if (isVersionFlag(argv)) {
     let pi: string | undefined;
@@ -83,7 +97,7 @@ function main() {
     ].join("\n"));
     process.exit(1);
   }
-  const args = piArgs(argv);
+  const args = piArgs(argv, wantsModel(argv) ? await recommendedModel() : undefined);
   // Windows .cmd shims can only be started through a shell.
   const shell = windows && /\.cmd$/i.test(pi);
   const quote = (value: string) => shell ? `"${value.replace(/"/g, '""')}"` : value;
@@ -100,4 +114,4 @@ function main() {
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === (await import("node:fs")).realpathSync(process.argv[1])) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === (await import("node:fs")).realpathSync(process.argv[1])) await main();

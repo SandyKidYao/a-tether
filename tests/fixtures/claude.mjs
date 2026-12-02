@@ -13,7 +13,8 @@ for await (const line of createInterface({input:process.stdin})) {
   if (frame.type === "control_request") {
     console.log(JSON.stringify({type:"control_response", response:{
       subtype:"success", request_id:frame.request_id,
-      response:{models:[{value:"default",displayName:"Default",description:"Test model"}]},
+      response:{models:[{value:"default",resolvedModel:"claude-test-1",displayName:"Default (recommended)",description:"Test model"},
+        {value:"claude-test-2",displayName:"Test 2"},{value:"claude-test-1",displayName:"Test 1"}]},
     }}));
   } else if (process.argv.includes("--system-prompt-file")) {
     setInterval(() => {}, 60_000);

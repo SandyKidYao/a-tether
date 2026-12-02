@@ -1,13 +1,15 @@
 # A-tether
 
-在电脑 A 上用 [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 开发 A 的本地项目，模型借用电脑 C 上已登录的 Claude Code。Pi 在 A 管理会话、执行工具；C 为每个 Pi 会话保留一个 Claude 进程，让模型看到原生的多轮对话和工具调用，会话空闲 60 分钟后回收。A 和 C 也可以是同一台电脑。
+在电脑 A 上用 [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 开发 A 的本地项目，模型借用电脑 C 上已登录的 Claude Code 或 Codex（两个都登录时可以同时选用）。Pi 在 A 管理会话、执行工具；C 为每个 Pi 会话保留一个模型进程（Claude Code 或 Codex），让模型看到原生的多轮对话和工具调用，会话空闲 60 分钟后回收。A 和 C 也可以是同一台电脑。
 
-**数据边界**　Pi 放入上下文的代码、工具定义、工具结果和对话会发送到 C，再进入模型服务。C 不把对话写入磁盘：内容只保存在内存里，一份在 Claude 进程中，一份在 C 的服务进程中（这样 A 每轮只需上传新增的内容）。会话空闲 60 分钟、进程数或内存超过上限、服务退出时释放。Claude 登录凭据只由 C 上的官方 CLI 使用。A 的每个请求带一个随机客户端 ID（每个 Pi 进程一个，不保存）和 A 的主机名，供 C 的监控界面区分不同的 A；Pi 开着时 A 每隔几秒向 C 发一次很小的心跳。C 端服务在终端里显示监控界面（见「C 端监控界面」），界面上只有请求 ID、模型、计数、工具名、错误码这类元数据；不在终端里运行时只打印启动状态和监听端口（第一次启动时另外打印一次新生成的令牌），请求失败时输出一行诊断（时间、请求 ID 前 8 位、错误码、Claude Code 报错末尾）。两种方式都不显示、不记录对话内容和工具参数；令牌只在第一次启动时显示一次，以后在监控界面里按 `t` 再按 `r` 才显示。
+**数据边界**　Pi 放入上下文的代码、工具定义、工具结果和对话会发送到 C，再进入模型服务。C 自己不把对话写入磁盘：内容只保存在内存里，一份在模型进程中，一份在 C 的服务进程中（这样 A 每轮只需上传新增的内容）。会话空闲 60 分钟、进程数或内存超过上限、服务退出时释放。例外是 Codex：它会把工具返回的内容写进自己的日志库，关不掉。所以每个 Codex 进程运行在一个只有你能读的私有临时目录里，日志库也在这里，会话结束（空闲回收、被淘汰、服务停止）时整个目录删除；你自己的 `~/.codex` 里不会留下这些内容。登录凭据只由 C 上的官方 CLI 使用，Codex 的临时目录里只有一个指向你 `~/.codex/auth.json` 的链接。A 的每个请求带一个随机客户端 ID（每个 Pi 进程一个，不保存）和 A 的主机名，供 C 的监控界面区分不同的 A；Pi 开着时 A 每隔几秒向 C 发一次很小的心跳。C 端服务在终端里显示监控界面（见「C 端监控界面」），界面上只有请求 ID、模型、计数、工具名、错误码这类元数据；不在终端里运行时只打印启动状态和监听端口（第一次启动时另外打印一次新生成的令牌），请求失败时输出一行诊断（时间、请求 ID 前 8 位、错误码、CLI 报错末尾）。两种方式都不显示、不记录对话内容和工具参数；令牌只在第一次启动时显示一次，以后在监控界面里按 `t` 再按 `r` 才显示。
 
 ## 准备
 
 - 两台电脑都装好 Node.js 22.19 或更高版本，系统为 macOS 或 Linux。
-- C：已登录 Claude Code，`claude auth status` 显示已登录。
+- C：至少登录了下面一个，两个都登录时 A 能同时选用两边的模型：
+  - Claude Code：`claude auth status` 显示已登录。
+  - Codex：`codex login status` 显示已登录（ChatGPT 或 API key 登录都可以，凭据要保存在 `~/.codex/auth.json`，这是默认方式）。C 不加载你在 C 上的 Codex 个人配置（config.toml、AGENTS.md、skills、hooks、MCP 服务），也不让 Codex 执行它自带的任何工具，模型只调用 A 端 Pi 的工具。
 - A：已安装 Pi（A-tether 不会替你安装）：`npm install -g @earendil-works/pi-coding-agent`，确认 `pi --version` 可以运行。
 - 一种把 A 的本机端口转发到 C 的方式。推荐 SSH 本地端口转发，这需要 C 开着 SSH 服务。
 
@@ -28,7 +30,7 @@ npx -y @a-tether/server
 
 复制这行命令，第 3 步要用。以后再启动会直接沿用这个令牌，不再显示。忘了令牌时，在 C 上运行 `npx -y @a-tether/server token` 再看一次。
 
-之后进入监控界面，能看到连进来的 A、C 上的 Claude 进程和正在进行的请求（见「C 端监控界面」）。第一次启动时界面会先弹出这行命令；以后按 `t` 再看。
+之后进入监控界面，能看到两个后端的登录状态、连进来的 A、C 上的模型进程和正在进行的请求（见「C 端监控界面」）。第一次启动时界面会先弹出这行命令；以后按 `t` 再看。
 
 服务默认监听 `127.0.0.1:7310`。保持这个终端运行，按 `q` 或 Ctrl+C 停止。长期使用可以全局安装：`npm install -g @a-tether/server`，之后直接运行 `a-tether-server`。
 
@@ -63,13 +65,13 @@ cd /path/to/your/project
 pi
 ```
 
-在 Pi 里用 `/model` 选择 A-tether 的模型。
+在 Pi 里用 `/model` 选择 A-tether 的模型：Claude Code 的模型（如 `claude-opus-5-5`）和 Codex 的模型（如 `gpt-6.1-terra`）都在提供方「A-tether」下面。
 
-也可以不安装插件，每次用 `npx -y @a-tether/pi` 启动带插件的 Pi，它默认选用 `a-tether/default`。其余参数原样传给 Pi，例如 `npx -y @a-tether/pi --model a-tether/claude-opus-5-5`。
+也可以不安装插件，每次用 `npx -y @a-tether/pi` 启动带插件的 Pi，它默认选用 C 推荐的模型：C 上 Claude Code 已登录时是 Claude Code 当前的默认模型，否则是 Codex 的默认模型。其余参数原样传给 Pi，例如 `npx -y @a-tether/pi --model a-tether/gpt-6.1-terra`。
 
 **成功标志**：Pi 底部状态栏显示「A-tether ● 已连接」和延迟；发送一句「只回复 OK」，能收到回复。按 Esc 可以取消当前请求。
 
-状态栏一直显示 A 到 C 的链接状态：已连接、网络不稳、上传中、重连中、无法连接，或 C 拒绝的原因（令牌、版本、Claude 未登录）。运行 `/a-tether-status` 做一次链路体检：C 的登录状态、两端版本、延迟，以及不同大小请求的耗时和上下行速度。弱网下它要跑一分钟左右。
+状态栏一直显示 A 到 C 的链接状态：已连接、网络不稳、上传中、重连中、无法连接，或 C 拒绝的原因（令牌、版本、模型 CLI 都未登录）。运行 `/a-tether-status` 做一次链路体检：C 上 Claude Code 和 Codex 各自的登录状态、两端版本、延迟，以及不同大小请求的耗时和上下行速度。弱网下它要跑一分钟左右。
 
 **网络不稳时**　连接断开不会让这一轮作废。模型在 C 上继续生成，A 自动重连后从断点接着显示，状态栏期间显示「重连中」。A 连续 2 分钟（`server.heartbeatTimeout`）连不上才报错，交给 Pi 自动重试；如果这时回复已经在 C 上生成完，重试会直接拿到它，不再生成一遍。
 
@@ -84,7 +86,7 @@ pi
 ```json
 {
   "token": "由服务生成，或由 login 写入",
-  "server": { "host": "127.0.0.1", "port": 7310, "claude": "/usr/local/bin/claude", "allowUsageCredits": false, "maxSessions": 16, "heartbeatInterval": 10, "heartbeatTimeout": 120, "exitGrace": 300 },
+  "server": { "host": "127.0.0.1", "port": 7310, "claude": "/usr/local/bin/claude", "codex": "/usr/local/bin/codex", "allowUsageCredits": false, "maxSessions": 16, "heartbeatInterval": 10, "heartbeatTimeout": 120, "exitGrace": 300 },
   "client": { "url": "http://127.0.0.1:7310", "pi": "/usr/local/bin/pi" }
 }
 ```
@@ -95,19 +97,22 @@ pi
 | `server.host` | C | 服务监听的地址。 | `127.0.0.1` |
 | `server.port` | C | 服务监听的端口。 | `7310` |
 | `server.claude` | C | Claude Code CLI 的路径，服务进程的 PATH 里找不到 `claude` 时填写绝对路径。 | `claude` |
-| `server.allowUsageCredits` | C | Claude 账户开始使用超额计费额度时是否继续。为 `false` 时中止请求，避免产生额外费用。 | `false` |
-| `server.maxSessions` | C | 同时保留的 Claude 进程数（0–256），每个约占 50 MB 内存。满了以后回收最久没用的会话，下次用到它时从完整历史重建。设为 `0` 时每次请求都用一次性进程。 | `16` |
+| `server.codex` | C | Codex CLI 的路径，服务进程的 PATH 里找不到 `codex` 时填写绝对路径。 | `codex` |
+| `server.allowUsageCredits` | C | 账户开始使用额外付费额度时是否继续，对两个后端都有效：Claude 开始使用超额计费额度、Codex 的套餐额度用完并开始扣 credits。为 `false` 时中止请求，避免产生额外费用。 | `false` |
+| `server.maxSessions` | C | 同时保留的模型进程数（0–256），Claude Code 和 Codex 的进程合计，每个 Claude Code 进程约占 50 MB 内存；Codex 进程刚用完时约 100 MB，空闲一段时间后降到十几 MB。满了以后回收最久没用的会话，下次用到它时从完整历史重建。设为 `0` 时每次请求都用一次性进程。 | `16` |
 | `server.heartbeatInterval` | C | 心跳间隔（秒，1–600）。Pi 开着时 A 每隔这么久向 C 发一次心跳；请求进行中 C 也每隔这么久向 A 发一次，与模型有没有输出无关。 | `10` |
-| `server.heartbeatTimeout` | C | 失联时限（秒，不小于间隔的 2 倍，最多 3600）。连接断开后 A 会一直重连；累计这么久收不到 C 的数据，A 才放弃这次请求。C 这么久收不到 A 的心跳，就结束这次请求和它的 Claude 进程。调大能扛更久的断网，代价是 A 崩溃或断电时，C 会多生成这么久没人要的内容。 | `120`，或间隔的 3 倍（取较大者） |
-| `server.exitGrace` | C | Pi 退出后，它的空闲 Claude 进程再保留多久（秒，0–3600）。期间重开 Pi 续同一个会话还能复用进程。`0` 表示立即结束。进程池满时，这些进程先于其他进程被回收。 | `300` |
+| `server.heartbeatTimeout` | C | 失联时限（秒，不小于间隔的 2 倍，最多 3600）。连接断开后 A 会一直重连；累计这么久收不到 C 的数据，A 才放弃这次请求。C 这么久收不到 A 的心跳，就结束这次请求和它的模型进程。调大能扛更久的断网，代价是 A 崩溃或断电时，C 会多生成这么久没人要的内容。 | `120`，或间隔的 3 倍（取较大者） |
+| `server.exitGrace` | C | Pi 退出后，它的空闲模型进程再保留多久（秒，0–3600）。期间重开 Pi 续同一个会话还能复用进程。`0` 表示立即结束。进程池满时，这些进程先于其他进程被回收。 | `300` |
 | `client.url` | A | Pi 连接的地址，形如 `http://127.0.0.1:7310`。 | `http://127.0.0.1:` 加 `server.port` |
 | `client.pi` | A | `npx -y @a-tether/pi` 使用的 Pi 路径，Pi 不在 PATH 里时填写绝对路径。 | 在 PATH 中查找 |
 
-- `token`、`server.host`、`server.port` 改后需要重启服务；`server.claude`、`server.allowUsageCredits`、`server.maxSessions`、`server.heartbeatInterval`、`server.heartbeatTimeout`、`server.exitGrace` 在服务下一次处理请求时生效。两个心跳参数只在 C 上配置，C 随每个请求和每次心跳告诉 A。
+- `token`、`server.host`、`server.port` 改后需要重启服务；`server.claude`、`server.codex`、`server.allowUsageCredits`、`server.maxSessions`、`server.heartbeatInterval`、`server.heartbeatTimeout`、`server.exitGrace` 在服务下一次处理请求时生效。两个心跳参数只在 C 上配置，C 随每个请求和每次心跳告诉 A。
 - A 端的 `token`、`client.url` 在 Pi 的下一次请求时生效，不用重启 Pi；`client.pi` 在下次运行 `npx -y @a-tether/pi` 时生效。
 - 文件写错（不是合法 JSON、字段类型不对）时，服务拒绝启动，Pi 报错，都会指出出错的字段。文件不会被自动覆盖。
 - **监听局域网地址**：把 `server.host` 设成 `0.0.0.0` 或局域网 IP 后，A 可以不经端口转发，用 `client.url` 直接连接 C。但令牌会以明文 HTTP 在局域网里传输，同一网络中的设备都能尝试连接，服务启动时也会提醒这一点。只在可信网络里这样用。
 - **一台电脑两种身份**：同一台电脑既用 `login` 连接别的 C，又在本机启动服务时，两端共用同一个 `token`，本机服务会沿用 `login` 写入的令牌。
+
+**从 0.4.x 升级**：协议升到 5，A 和 C 要一起升级，否则 Pi 提示版本不一致。模型列表不再有 `a-tether/default`，只列具体模型；在 Pi 里把 `a-tether/default` 设成了默认模型的，升级后用 `/model` 重新选一次。Pi 里的提供方名从「A-tether · Remote Claude」改为「A-tether」。C 上登录了 Codex 时，它的模型自动出现在列表里。
 
 **从 0.3.x 升级**：协议升到 4（请求可以断线续传，上下文只传新增部分），A 和 C 要一起升级，否则 Pi 提示版本不一致，并写出两端各自的版本。`server.heartbeatTimeout` 的默认值从 30 秒改为 120 秒，含义见上表。
 
@@ -119,9 +124,9 @@ pi
 
 在终端里启动服务后进入全屏界面，每秒刷新：
 
-- **状态**：进程池占用、今天的请求数和失败数、进程复用率、模型目录、心跳参数、Claude 进程占用的内存，以及「缓存」：C 的服务进程为各个 A 保留的上下文和还没被取走的回复。
+- **状态**：进程池占用、今天的请求数和失败数、进程复用率、模型目录、心跳参数、模型进程占用的内存，以及「缓存」：C 的服务进程为各个 A 保留的上下文和还没被取走的回复。
 - **A 端**：最近 30 分钟连过来的 A（按 Pi 进程区分，显示主机名），各自的状态、延迟、有几个请求在进行、占了几个进程。状态有四种：**请求中**；**空闲**（Pi 开着，心跳正常）；**失联**（连续 3 次心跳没到，网络断了或 Pi 被强行结束）；**已退出**（Pi 正常退出时通知了 C）。延迟是 A 测得的一次心跳往返。
-- **Claude 进程**：每个进程的状态（生成中、等工具、空闲）、所属的 A、模型、持有的历史条数、在等哪些工具的结果、多久后被回收。
+- **模型进程**：每个进程属于哪个后端（Claude Code 或 Codex）、状态（生成中、等工具、空闲）、所属的 A、模型、持有的历史条数、在等哪些工具的结果、多久后被回收。
 - **进行中的请求**：用的哪个进程、进程是复用的还是新启动的、已运行多久、模型多久没输出、A 的连接是否还在。A 的连接断开时显示「已断开，等待重连」，请求照常进行；A 失联快到时限时标红，并显示多久后放弃。
 - **最近动作**：请求开始和结束、进程启动和回收、A 第一次连接和退出、重放已生成的回复、出错。出错行与不在终端里运行时的诊断行内容相同。
 
@@ -130,7 +135,7 @@ pi
 | Tab、1–4 | 切换面板 |
 | ↑ ↓ | 选择行；在最近动作里向前翻 |
 | Enter | 查看详情 |
-| `x` | 结束选中的 Claude 进程（要确认）。它在处理的请求会失败，A 下次请求时从完整历史重建 |
+| `x` | 结束选中的模型进程（要确认）。它在处理的请求会失败，A 下次请求时从完整历史重建 |
 | `c` | 取消选中的请求（要确认），A 会收到「请求已取消」 |
 | `f`、空格 | 筛选最近动作、暂停滚动 |
 | `t` | 显示 A 端的 login 命令，令牌打码，按 `r` 显示 |
@@ -161,18 +166,20 @@ npx -y @a-tether/pi --version       # A：显示插件版本和本机 Pi 的版�
 | 「无法连接 C 的 A-tether 服务」 | 检查 C 的服务终端和 A 的端口转发是否还在运行；A 的 `client.url` 端口要等于转发在 A 上的端口。 |
 | 「已 N 秒没有收到 C 的任何数据，重连也没有成功」 | 断网超过了失联时限：网络或端口转发断了，或 C 停止响应（例如 C 进入睡眠）。提示里附有最后一次心跳的情况：「C x 秒前收到过 A 的心跳」中的 x 较大，说明 A 到 C 方向已经不通。模型长时间思考不会触发这个提示。网络恢复后重发即可。 |
 | 「C 上已经没有这次请求」 | A 重连上了，但 C 重启过，或 A 失联太久已被 C 放弃。重发即可。 |
-| 「C 超过时限没有收到 A 的任何消息」 | C 端判定 A 失联并结束了 Claude 进程，C 日志中对应请求为 `lost: no heartbeat from A`。 |
+| 「C 超过时限没有收到 A 的任何消息」 | C 端判定 A 失联并结束了模型进程，C 日志中对应请求为 `lost: no heartbeat from A`。 |
 | 「收到的不是 A-tether 服务的响应（HTTP nnn）」 | 回答请求的不是 C 的 A-tether 服务，而是端口转发、代理，或别的程序。检查 `client.url` 指向的地址和端口。 |
 | 「版本不一致」 | 两端必须使用同一版本。提示里写了两端各自的版本，把旧的一端升级。 |
 | 状态栏显示「网络不稳」，每轮开始都要等好几秒，或总在重连 | 运行 `/a-tether-status`。出现「链路很可能在丢弃大包」时见下面的「大包被丢弃」。 |
 | 「心跳能到 C，但稍大的请求过不去」 | 链路在丢弃大包，而这台电脑不会自动改用小包。见下面的「大包被丢弃」。这个错误不会自动重试：不改 MTU，重发也过不去。 |
 | `/model` 提示 `Could not refresh a-tether` | 同「无法连接」，用 `/a-tether-status` 查看具体原因。 |
-| C 上找不到 Claude Code 或未登录 | 在运行服务的 C 账户里运行 `claude auth status`。PATH 不同时，在 C 的 settings.json 里设置 `server.claude` 为绝对路径，然后重启服务。 |
-| 后端错误或无模型目录 | 看 C 服务终端里对应请求 ID 的诊断行。检查 C 能访问模型服务、`claude` 能正常运行，以及 C 是否设置了自定义后端地址或非 Claude 登录的认证变量。 |
+| C 上找不到 Claude Code 或 Codex，或未登录 | 提示里写了是哪一个。在运行服务的 C 账户里运行 `claude auth status` 或 `codex login status`。PATH 不同时，在 C 的 settings.json 里把 `server.claude` 或 `server.codex` 设为绝对路径，然后重启服务。 |
+| C 的监控界面说 Codex「keeps its login outside auth.json」 | Codex 的登录保存在系统钥匙串里。A-tether 只支持保存在 `~/.codex/auth.json` 里的登录（Codex 的默认方式）：在 C 的 `~/.codex/config.toml` 里去掉 `cli_auth_credentials_store` 设置，重新 `codex login`。 |
+| 本机的 Codex 突然要求重新登录 | C 上的 Codex 进程和你自己的 Codex 共用同一份登录凭据。两边恰好同时刷新令牌时，可能有一边失效，概率很低。重新运行 `codex login` 即可。 |
+| 后端错误或无模型目录 | 看 C 服务终端里对应请求 ID 的诊断行。检查 C 能访问模型服务、`claude` 或 `codex` 能正常运行，以及 C 是否设置了自定义后端地址或非订阅登录的认证变量。诊断行写着「Codex used code mode」时，说明这个版本的 Codex 不再接受 A-tether 关掉代码模式的设置，请反馈并附上 `codex --version`。 |
 | 模型服务繁忙 | 上游过载或返回 5xx，稍后重试。 |
-| 额度、速率或计费限制 | 在 C 的 Claude Code 里查看账户用量。需要使用超额额度时，把 `server.allowUsageCredits` 设为 `true`。 |
+| 额度、速率或计费限制 | 提示里写了是哪一个后端。在 C 的 Claude Code 或 Codex 里查看账户用量。需要使用超额额度时，把 `server.allowUsageCredits` 设为 `true`。 |
 | 超出上下文长度或请求超限 | 在 Pi 中压缩上下文，或减少图片和工具输出。单次请求上限 32 MiB。 |
-| C 日志出现 `stale-catalog` | 刷新模型目录时 `claude auth status` 超时或失败，服务继续使用上次的目录，10 秒后重试。频繁出现时检查 C 的负载和 CLI。 |
+| C 日志出现 `stale-catalog` | 刷新模型目录时登录检查超时或失败，服务继续使用上次的目录，10 秒后重试。频繁出现时检查 C 的负载和 CLI。 |
 
 ### 大包被丢弃
 
@@ -207,9 +214,11 @@ netsh interface ipv4 set subinterface "<网卡名>" mtu=1280 store=persistent
 
 - 单次模型请求没有时长上限，模型可以长时间思考。连接是否存活由心跳判断（见「配置文件」中的 `server.heartbeatInterval`）。
 - 断线续传覆盖的是回复的下行。第一次请求、Pi 压缩上下文之后、C 重启之后，A 要把完整上下文上传一次，这次上传中途断开只能从头重传。
-- Claude 进程只能接着 Pi 的历史往下走。Pi 压缩上下文、切换分支、编辑或重试消息、换模型或推理强度、修改系统提示，以及按 Esc 取消之后，C 会用完整历史重新启动一个进程，这一轮会慢一些。
+- 模型进程只能接着 Pi 的历史往下走。Pi 压缩上下文、切换分支、编辑或重试消息、换模型、修改系统提示，以及按 Esc 取消之后，C 会用完整历史重新启动一个进程，这一轮会慢一些。Claude Code 换推理强度也要重启进程；Codex 不用，但 Pi 中途改了工具集时要重启（Claude Code 能原地更新）。
+- Codex 新开进程后的第一轮要多等约 4 秒才出第一个字（实测约 5 秒，之后每轮约 1.6 秒），只在新会话或重建进程时发生。
+- Codex 后端依赖 Codex app-server 的几个实验接口，在 Codex 0.162.1 上验证过（见 [Codex 后端设计](docs/dev/codex-backend.md)）。Codex 升级后如果这些接口变了，请求会报错，C 不会因此执行任何东西。Pi 传来的最大输出长度对 Codex 不生效。
 - 0.1.1 已在两台电脑之间按本文步骤完成端到端验证（初始化、login、真实对话）。断线、丢包、大包被丢弃等弱网情况用本机的故障代理验证（见 [开发说明](docs/dev/development.md)），没有在真实的跨网链路上逐项验证。Windows 不在支持范围内。
-- 停止服务请用 `q`、Ctrl+C 或 SIGTERM，服务会清理正在运行的 Claude 进程和临时文件。
+- 停止服务请用 `q`、Ctrl+C 或 SIGTERM，服务会清理正在运行的模型进程和临时文件。
 
 ## 开发
 

@@ -2,7 +2,7 @@
 // different sizes over new connections, because a link that drops large packets looks
 // perfect to a small request and fails every real one.
 import { randomBytes } from "node:crypto";
-import { header, messages } from "../shared/protocol.ts";
+import { backendLabel, errorMessage, header, messages } from "../shared/protocol.ts";
 import { version } from "../shared/version.ts";
 import { request } from "./http.ts";
 
@@ -63,8 +63,16 @@ export async function diagnose(signal?: AbortSignal, patience = 20_000): Promise
     return {ok: false, lines: [error instanceof Error ? error.message : messages.connection]};
   }
   const ok = !!health.loggedIn;
-  lines.push((ok ? "C 上的 Claude Code 已登录" : health.diagnostic ? messages.backend : health.available ? messages.login : messages.unavailable) +
-    ` · A ${version}，C ${theirs || "未知"}`);
+  // One phrase per backend C has, such as "Claude Code 已登录 · Codex 未安装".
+  const each: {name?: unknown; available?: unknown; loggedIn?: unknown; diagnostic?: unknown}[] = Array.isArray(health.backends) ? health.backends : [];
+  const states = each.flatMap(b => {
+    const name = backendLabel(b?.name);
+    return name ? [name + " " + (b.loggedIn ? (b.diagnostic ? "已登录，但模型目录获取失败" : "已登录") : b.diagnostic ? "状态检查失败" : b.available ? "未登录" : "未安装")] : [];
+  });
+  const summary = ok ? "C 上：" + (states.join(" · ") || "已登录")
+    : errorMessage(health.diagnostic ? "backend" : health.available ? "login" : "unavailable", states.length === 1 ? backendLabel(each[0]?.name) : undefined) +
+      (states.length > 1 ? `（${states.join(" · ")}）` : "");
+  lines.push(summary + ` · A ${version}，C ${theirs || "未知"}`);
   try {
     const trips: number[] = [];
     let failed = 0;

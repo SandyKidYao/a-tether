@@ -362,7 +362,7 @@ test("C beats while the model is silent, gives up an A it cannot hear, and keeps
   for (let i = 0; i < 200 && !logs.includes("listening"); i++) await delay(30);
   const headers = {authorization: "Bearer " + token, [header.protocol]: protocol};
   const start = (id: string, signal?: AbortSignal) => fetch(url + "/v1/turns/" + id, {method: "POST", headers, signal,
-    body: JSON.stringify({model: "default", context: {add: context.messages}})});
+    body: JSON.stringify({model: "claude-test-1", context: {add: context.messages}})});
   const id = randomUUID();
   // The fixture Claude never answers. This client reads the stream but never pings.
   const res = await start(id);

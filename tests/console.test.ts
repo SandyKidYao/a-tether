@@ -18,7 +18,7 @@ import {runServer} from "../src/server/http.ts";
 import {Monitor} from "../src/server/monitor.ts";
 import {keys, newUi, press, render, snapshot} from "../src/server/tui.ts";
 import {safe, slice, truncate, width} from "../src/server/text.ts";
-import {api, header, hostLabel, messages, protocol, providerId} from "../src/shared/protocol.ts";
+import {api, errorMessage, header, hostLabel, messages, protocol, providerId} from "../src/shared/protocol.ts";
 import {useHome, writeSettings} from "./helpers.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/console-claude.mjs", import.meta.url));
@@ -116,7 +116,7 @@ test("the console follows A, its processes and requests, without conversation co
   const busy = [...monitor.active.values()][0];
   assert.equal(busy.lease!.how, "started");
   assert.equal(monitor.kill(busy.lease!.pid!), true);
-  assert.equal((await slow).errorMessage, messages.backend);
+  assert.equal((await slow).errorMessage, errorMessage("backend", "Claude Code"));
   await until(() => monitor.entries.some(e => e.text.includes("已在控制台手动结束")));
 
   // S6: cancelling from the console works as A's DELETE.

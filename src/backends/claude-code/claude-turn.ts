@@ -1,7 +1,8 @@
 import {calculateCost, createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools,
   type AssistantMessage, type Model, type SimpleStreamOptions, type TranscriptContext} from "@earendil-works/pi-ai";
 import {LiveClaude, admit, reuse, type End, type Input, type Segment} from "./live.ts";
-import {messageKey, normalizeMessages, transcript} from "./transcript.ts";
+import {transcript} from "./transcript.ts";
+import {messageKey, normalizeMessages} from "../history.ts";
 import {loadSettings} from "../../shared/settings.ts";
 import type {Lease} from "../backend.ts";
 

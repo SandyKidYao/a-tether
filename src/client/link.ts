@@ -164,7 +164,7 @@ export class Link {
       case "down": return head + `○ 无法连接 C · 已 ${seconds(this.now() - (this.downSince ?? this.now()))} 秒`;
       case "token": return head + "✕ 令牌未配置或与 C 不一致";
       case "version": return head + "✕ 与 C 版本不一致";
-      case "login": return head + "✕ C 上的 Claude Code 未登录";
+      case "login": return head + "✕ C 上的模型 CLI 都未登录";
       case "error": return head + "✕ C 返回了错误";
       default: return head + "… 连接中";
     }

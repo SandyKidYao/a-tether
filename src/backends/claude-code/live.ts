@@ -6,12 +6,12 @@ import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {randomUUID} from "node:crypto";
 import type {ToolResultMessage, UserMessage} from "@earendil-works/pi-ai";
-import {isolated, spawnClaude, streaming} from "./claude-process.ts";
-import {mcpResult, userContent, type normalizeMessages} from "./transcript.ts";
-import {loadSettings} from "../../shared/settings.ts";
+import {backendName, isolated, spawnClaude, streaming} from "./claude-process.ts";
+import {mcpResult, userContent} from "./transcript.ts";
+import type {Conversation} from "../history.ts";
+import {admit as admitPooled, enter, idleTimeout, leave, setIdleTimeout} from "../pool.ts";
 import type {ExitReason, ProcessExit, ProcessInfo} from "../backend.ts";
 
-type Conversation = ReturnType<typeof normalizeMessages>;
 export type CatalogTool = {name: string; description: string; inputSchema: unknown};
 // Everything fixed when the process starts. Tools may change later; the rest may not.
 // model is the public ID, shown on C's console only.
@@ -32,7 +32,7 @@ export interface Segment {
 
 const server = "tether";
 const toolListTimeout = 5000;
-let idleMs = 60 * 60_000; // Claude Code's prompt cache lives one hour
+// This backend's pooled processes; ../pool.ts limits them together with other backends'.
 const pool = new Set<LiveClaude>();
 // Every process alive, pooled or one-shot, for C's console.
 const running = new Set<LiveClaude>();
@@ -74,12 +74,12 @@ export class LiveClaude {
       const args = [...isolated, ...streaming, "--include-partial-messages", "--model", spec.route,
         "--allowedTools", "mcp__" + server, "--mcp-config", JSON.stringify({mcpServers: {[server]: {type: "sdk", name: server}}}),
         "--system-prompt-file", system, ...(spec.effort ? ["--effort", spec.effort] : [])];
-      const env = {DISABLE_AUTO_COMPACT: "1", MCP_TOOL_TIMEOUT: String(2 * idleMs),
+      const env = {DISABLE_AUTO_COMPACT: "1", MCP_TOOL_TIMEOUT: String(2 * idleTimeout()),
         ...(spec.maxTokens ? {CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(spec.maxTokens)} : {})};
       const live = new LiveClaude(spec, pooled, spawnClaude(args, {cwd: dir, env}), dir);
       liveStats.started++;
       running.add(live);
-      if (pooled) pool.add(live);
+      if (pooled) { pool.add(live); enter(live); }
       void live.read();
       return live;
     } catch (error) {
@@ -129,6 +129,7 @@ export class LiveClaude {
     this.busy = false;
     this.lastUsed = Date.now();
     if (!this.pooled || this.diverged) return this.kill(undefined, this.pooled ? "diverged" : "oneshot");
+    const idleMs = idleTimeout();
     this.reclaimAt = this.lastUsed + idleMs;
     this.timer = setTimeout(() => this.kill(undefined, "idle"), idleMs).unref();
   }
@@ -154,19 +155,23 @@ export class LiveClaude {
       this.reason = reason ?? new Error(["Claude process ended", this.proc.stderr()].filter(Boolean).join("; "));
       clearTimeout(this.timer);
       pool.delete(this);
+      leave(this);
       this.proc.stop();
       void this.proc.closed.catch(() => {}).finally(() => rm(this.dir, {recursive: true, force: true}));
-      for (const watcher of watchers) watcher({pid: this.pid, model: this.spec.model ?? this.spec.route, why, history});
+      for (const watcher of watchers) watcher({pid: this.pid, backend: backendName, model: this.spec.model ?? this.spec.route, why, history});
     }
     const active = this.active;
     this.active = undefined;
     active?.reject(this.reason);
   }
 
+  // The shared pool is full and this idle process is the one to go.
+  evict() { this.kill(undefined, "evicted"); }
+
   get closed() { return this.proc.closed.catch(() => -1); }
 
   info(): ProcessInfo {
-    return {pid: this.pid, state: this.state === "dead" ? "idle" : this.state, busy: this.busy, pooled: this.pooled,
+    return {pid: this.pid, backend: backendName, state: this.state === "dead" ? "idle" : this.state, busy: this.busy, pooled: this.pooled,
       model: this.spec.model ?? this.spec.route, effort: this.spec.effort, history: this.busy ? this.holding : this.consumed.length,
       pending: this.state === "awaitingTools" ? this.pendingNames : [], reuses: this.reuses,
       started: this.started, lastUsed: this.lastUsed, reclaimAt: this.busy ? undefined : this.reclaimAt};
@@ -269,7 +274,7 @@ const sameSpec = (a: Spec, b: Spec) => a.command === b.command && a.route === b.
 
 // Finds an idle process whose history is a prefix of this request's and whose next
 // input is exactly what the request adds: the results it waits for, or new user messages.
-export function reuse(spec: Spec, keys: string[], conversation: Conversation) {
+export function reuse(spec: Spec, keys: string[], conversation: Conversation[]) {
   const candidates = [...pool].filter(p => !p.busy && sameSpec(p.spec, spec) &&
     p.consumed.length < keys.length && p.consumed.every((key, i) => key === keys[i]));
   for (const live of candidates.sort((a, b) => b.lastUsed - a.lastUsed)) {
@@ -292,17 +297,8 @@ export function reuse(spec: Spec, keys: string[], conversation: Conversation) {
   }
 }
 
-// Whether a new process may join the pool, evicting an idle one when full: first those
-// whose A has quit, then the least recently used. With every slot busy the request runs in a process of its own.
-export function admit() {
-  const max = loadSettings().server.maxSessions;
-  while (pool.size >= max) {
-    const victim = [...pool].filter(p => !p.busy).sort((a, b) => Number(b.retired) - Number(a.retired) || a.lastUsed - b.lastUsed)[0];
-    if (!victim) return false;
-    victim.kill(undefined, "evicted");
-  }
-  return max > 0;
-}
+// Whether a new process may join the pool shared by all backends.
+export const admit = admitPooled;
 
 export async function shutdownLive() {
   const all = [...pool];
@@ -310,8 +306,7 @@ export async function shutdownLive() {
   await Promise.all(all.map(live => live.closed));
 }
 
-// Tests shorten the idle timeout instead of waiting an hour.
-export function setIdleTimeout(ms: number) { idleMs = ms; }
+export {setIdleTimeout};
 export const livePool = () => [...pool];
 export const liveProcesses = () => [...running];
 export function watchLive(listener: (exit: ProcessExit) => void) {

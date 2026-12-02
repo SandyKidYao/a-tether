@@ -65,7 +65,7 @@ for await (const line of createInterface({input:process.stdin})) {
   const frame = JSON.parse(line);
   if (frame.type === "control_request") {
     console.log(JSON.stringify({type:"control_response",response:{subtype:"success",request_id:frame.request_id,
-      response:{models:[{value:"default",displayName:"Default"}]}}}));
+      response:{models:[{value:"claude-test-1",displayName:"Test 1"}]}}}));
   } else {
     console.log("not json noise");
     console.error('API Error: 529 {"type":"overloaded_error"}');
@@ -93,7 +93,7 @@ for await (const line of createInterface({input:process.stdin})) {
   const id = randomUUID();
   const res = await fetch(`http://127.0.0.1:${port}/v1/turns/${id}`, {
     method: "POST", headers: {authorization: "Bearer " + token, [header.protocol]: protocol},
-    body: JSON.stringify({model: "default", context: {add: normalizeContext({messages: [{role: "user", content: marker, timestamp: 0}]}).messages}}),
+    body: JSON.stringify({model: "claude-test-1", context: {add: normalizeContext({messages: [{role: "user", content: marker, timestamp: 0}]}).messages}}),
   });
   assert.match(await res.text(), /"code":"overloaded"/);
   for (let i = 0; i < 100 && !logs.includes(id.slice(0, 8)); i++) await delay(30);

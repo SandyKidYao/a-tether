@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompressSync, brotliDecompress, constants as zlib, createBrotliCompress } from "node:zlib";
-import type { Backend, BackendModel } from "../backends/backend.ts";
+import type { Backend, BackendHealth, BackendModel, Health } from "../backends/backend.ts";
 import { digest, generationOptions, header, protocol, uuid, wireEvent, type Code, type Ping, type Pong, type WireContext } from "../shared/protocol.ts";
 import { isLoopback, loadSettings, validToken } from "../shared/settings.ts";
 import { version } from "../shared/version.ts";
@@ -15,8 +15,9 @@ import { Contexts } from "./contexts.ts";
 import { Monitor, clip, short, type ActiveRequest } from "./monitor.ts";
 import { Turn, Turns } from "./turns.ts";
 
+// backend names the CLI on C the failure is about, when it is about one.
 export class Failure extends Error {
-  constructor(readonly status: number, readonly code: Code, readonly detail = "") { super(code); }
+  constructor(readonly status: number, readonly code: Code, readonly detail = "", readonly backend?: string) { super(code); }
 }
 // Aborts carry a reason: A cancelled or quit ("cancelled"), or went silent ("lost").
 function asFailure(error: unknown, reason: unknown) {
@@ -110,18 +111,26 @@ export async function runServer(backend: Backend, {token, host, port, console: u
   const sweeping = setInterval(() => turns.sweep(), 30_000).unref();
   let stopping = false;
 
+  // The backends a failure of the whole catalog is about: those in the state that failed it.
+  const names = (health: Health, failing: (h: BackendHealth) => boolean) =>
+    (health.backends ? health.backends.filter(failing).map(b => b.name) : [backend.name]).join("、") || backend.name;
+  let warned = new Set<string>();
   const models = catalogCache<BackendModel>(async signal => {
     const health = await status(signal);
-    if (!health.available) throw new Failure(503, "unavailable", health.detail);
-    if (health.diagnostic) throw new Failure(502, "backend", "status check failed: " + (health.detail ?? "unknown"));
-    if (!health.loggedIn) throw new Failure(503, "login");
+    if (!health.available) throw new Failure(503, "unavailable", health.detail, names(health, h => !h.available));
+    if (health.diagnostic) throw new Failure(502, "backend", "status check failed: " + (health.detail ?? "unknown"), names(health, h => h.diagnostic));
+    if (!health.loggedIn) throw new Failure(503, "login", "", names(health, h => !h.loggedIn));
     try {
       const catalog = await backend.models(signal);
       monitor.catalogLoaded(catalog.length);
+      // A backend that failed to list its models is said once, when that changes.
+      const warnings = backend.warnings?.() ?? [];
+      for (const warning of warnings) if (!warned.has(warning)) logError("", "discovery", warning);
+      warned = new Set(warnings);
       return catalog;
     } catch (error) {
       signal.throwIfAborted();
-      throw new Failure(502, "discovery", describe(error));
+      throw new Failure(502, "discovery", describe(error), backend.name);
     }
   }, detail => logError("", "stale-catalog", detail));
 
@@ -160,6 +169,7 @@ export async function runServer(backend: Backend, {token, host, port, console: u
       {interval, timeout}: {interval: number; timeout: number}) {
     const entry = turn.entry, id = entry.id, signal = entry.controller.signal;
     let ended = false, failed = "";
+    let model: BackendModel | undefined;
     let done: {tools: string[]; stopReason: string} | undefined;
     const detail = (code: string) => code === "lost" ? `no heartbeat from A for ${Math.round((Date.now() - entry.heard) / 1000)}s` : "";
     // A that is gone for longer than the timeout loses the turn. Until then the beat
@@ -170,20 +180,24 @@ export async function runServer(backend: Backend, {token, host, port, console: u
       turn.beat({type: "heartbeat", n: turn.frames.length, elapsed: now - entry.started, modelIdle: now - entry.output, clientIdle: now - entry.heard});
     }, interval);
     try {
-      const model = (await models(signal)).find(m => m.id === body.model);
+      model = (await models(signal)).find(m => m.id === body.model);
       signal.throwIfAborted();
-      if (!model) throw new Failure(400, "invalid", "unknown model");
+      if (!model) {
+        const gone = typeof body.model === "string" ? backend.unavailable?.(body.model) : undefined;
+        throw gone ? new Failure(503, gone.code, "", gone.backend) : new Failure(400, "invalid", "unknown model");
+      }
       const stream = backend.stream(model, normalizeContext({messages: messages as never}), {...options, signal},
         {lease: lease => monitor.leased(entry, lease)});
       try {
         for await (const event of stream) {
           entry.output = Date.now();
           if (event.type === "error") {
-            const code = signal.aborted ? signal.reason : backend.errorCode(event.error.errorMessage ?? "");
+            const code = signal.aborted ? signal.reason : backend.errorCode(event.error.errorMessage ?? "", model);
             logError(id, code, signal.aborted ? detail(code) : event.error.errorMessage);
             ended = true;
             failed = code;
-            turn.push({type: "error", code});
+            // A cancel or a lost A is about the link, not about the backend.
+            turn.push({type: "error", code, ...(signal.aborted ? {} : {backend: model.backend})});
             continue;
           }
           if ("delta" in event) entry.chars += event.delta.length;
@@ -202,7 +216,8 @@ export async function runServer(backend: Backend, {token, host, port, console: u
       const failure = asFailure(error, signal.reason);
       logError(id, failure.code, failure.detail || detail(failure.code));
       failed ||= failure.code;
-      if (!ended) turn.push({type: "error", code: failure.code});
+      const about = failure.backend ?? (failure.code === "cancelled" || failure.code === "lost" ? undefined : model?.backend);
+      if (!ended) turn.push({type: "error", code: failure.code, ...(about ? {backend: about} : {})});
     } finally {
       clearInterval(beat);
       if (!done) turns.forget(turn);
@@ -287,10 +302,13 @@ export async function runServer(backend: Backend, {token, host, port, console: u
     const url = new URL(req.url ?? "/", "http://c");
     const path = url.pathname;
     if (req.method === "GET" && path === "/v1/health") {
-      const {available, loggedIn, diagnostic} = await status(signal);
-      return json(req, res, 200, {available, loggedIn, diagnostic, ...(backend.stats ? {sessions: backend.stats()} : {})});
+      const {available, loggedIn, diagnostic, backends} = await status(signal);
+      // Each backend's state without its diagnostic, which stays on C.
+      const each = (backends ?? [{name: backend.name, available, loggedIn, diagnostic}])
+        .map(b => ({name: b.name, available: b.available, loggedIn: b.loggedIn, diagnostic: b.diagnostic}));
+      return json(req, res, 200, {available, loggedIn, diagnostic, backends: each, ...(backend.stats ? {sessions: backend.stats()} : {})});
     }
-    if (req.method === "GET" && path === "/v1/models") return json(req, res, 200, (await models(signal)).map(({route, ...model}) => model));
+    if (req.method === "GET" && path === "/v1/models") return json(req, res, 200, (await models(signal)).map(({route, backend, ...model}) => model));
     const clock = timing();
     if (req.method === "POST" && path === "/v1/ping") {
       const body = await readJson(req, clock.timeout) as Ping | null;
@@ -385,7 +403,7 @@ export async function runServer(backend: Backend, {token, host, port, console: u
       logError("", failure.code, failure.detail);
       if (res.destroyed) return;
       if (res.headersSent) return res.destroy();
-      json(req, res, failure.status, {code: failure.code});
+      json(req, res, failure.status, {code: failure.code, ...(failure.backend ? {backend: failure.backend} : {})});
     }).then(() => {});
     track(task.finally(() => { controllers.delete(controller); }));
   });
@@ -412,15 +430,19 @@ export async function runServer(backend: Backend, {token, host, port, console: u
   try {
     const health = await status(startup.signal);
     startup.signal.throwIfAborted();
-    const state = !health.available ? "missing"
-      : health.diagnostic ? "status check failed" + (health.detail ? " (" + clip(health.detail) + ")" : "")
-      : health.loggedIn ? "logged in" : "not logged in";
-    monitor.print(backend.name + ": " + state, health.loggedIn ? "ok" : "error");
+    for (const each of health.backends ?? [{name: backend.name, ...health}]) {
+      const state = !each.available ? "missing"
+        : each.diagnostic ? "status check failed" + (each.detail ? " (" + clip(each.detail) + ")" : "")
+        : each.loggedIn ? "logged in" : "not logged in" + (each.detail ? " (" + clip(each.detail) + ")" : "");
+      monitor.print(each.name + ": " + state, each.loggedIn ? "ok" : health.loggedIn ? "warn" : "error");
+    }
     server.listen(port, host);
     await once(server, "listening", {signal:startup.signal});
     monitor.print("A-tether listening on " + (host.includes(":") ? `[${host}]` : host) + ":" + port, "ok");
     if (!isLoopback(host)) monitor.print("注意：服务监听在非本机地址，令牌以明文 HTTP 传输，同一网络中的设备都能连接。", "warn");
     stopConsole = ui?.(monitor, shutdown);
+    // Load the catalog now: Codex's takes seconds, and A's first ask for it waits only briefly.
+    void models(startup.signal).catch(() => {});
     await once(server, "close");
   } catch (error) {
     if (!startup.signal.aborted) throw error;

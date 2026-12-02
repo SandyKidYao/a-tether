@@ -54,12 +54,12 @@ async function runServer(dir: string, args: string[] = [], env: Record<string, s
 test("settings fall back to defaults and client.url follows server.port", async t => {
   const dir = await home(t);
   assert.deepEqual(loadSettings(file(dir)), {token: undefined,
-    server: {host: "127.0.0.1", port: 7310, claude: "claude", allowUsageCredits: false, maxSessions: 16, heartbeatInterval: 10, heartbeatTimeout: 120, exitGrace: 300},
+    server: {host: "127.0.0.1", port: 7310, claude: "claude", codex: "codex", allowUsageCredits: false, maxSessions: 16, heartbeatInterval: 10, heartbeatTimeout: 120, exitGrace: 300},
     client: {url: "http://127.0.0.1:7310", pi: undefined}});
-  await writeSettings(dir, {token, server: {host: "0.0.0.0", port: 7400, claude: "/x/claude", allowUsageCredits: true, maxSessions: 4, future: 1},
+  await writeSettings(dir, {token, server: {host: "0.0.0.0", port: 7400, claude: "/x/claude", codex: "/x/codex", allowUsageCredits: true, maxSessions: 4, future: 1},
     client: {pi: "/x/pi"}, unknown: true});
   const s = loadSettings(file(dir));
-  assert.deepEqual(s.server, {host: "0.0.0.0", port: 7400, claude: "/x/claude", allowUsageCredits: true, maxSessions: 4,
+  assert.deepEqual(s.server, {host: "0.0.0.0", port: 7400, claude: "/x/claude", codex: "/x/codex", allowUsageCredits: true, maxSessions: 4,
     heartbeatInterval: 10, heartbeatTimeout: 120, exitGrace: 300});
   await writeSettings(dir, {server: {heartbeatInterval: 50}});
   assert.equal(loadSettings(file(dir)).server.heartbeatTimeout, 150, "the default timeout follows a longer interval");
@@ -82,6 +82,8 @@ test("S4: invalid settings are rejected with the file and field named", async t 
     [{server: {maxSessions: 1.5}}, /server\.maxSessions/],
     [{server: {maxSessions: -1}}, /server\.maxSessions/],
     [{server: {claude: ""}}, /server\.claude/],
+    [{server: {codex: ""}}, /server\.codex/],
+    [{server: {codex: 7}}, /server\.codex/],
     [{server: {heartbeatInterval: 0}}, /server\.heartbeatInterval/],
     [{server: {heartbeatInterval: 2.5}}, /server\.heartbeatInterval/],
     [{server: {heartbeatInterval: 10, heartbeatTimeout: 15}}, /server\.heartbeatTimeout/],

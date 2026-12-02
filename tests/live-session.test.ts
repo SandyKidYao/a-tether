@@ -10,7 +10,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {normalizeContext, type AssistantMessage, type Message, type SimpleStreamOptions, type Tool} from "@earendil-works/pi-ai";
 import {streamClaudeCode} from "../src/backends/claude-code/claude-turn.ts";
 import {livePool, setIdleTimeout, shutdownLive} from "../src/backends/claude-code/live.ts";
-import {normalizeMessages} from "../src/backends/claude-code/transcript.ts";
+import {normalizeMessages} from "../src/backends/history.ts";
 import {api, defaultUrl, providerId} from "../src/shared/protocol.ts";
 import {useHome, writeSettings} from "./helpers.ts";
 

@@ -1,4 +1,4 @@
-// C's console: a full-screen view of the A ends, Claude processes, requests in flight and
+// C's console: a full-screen view of the A ends, model processes (Claude Code and Codex), requests in flight and
 // recent activity, drawn with plain ANSI escapes. `render` is a pure function from a
 // snapshot to screen lines; `tuiConsole` owns the terminal. Only metadata reaches the
 // screen, and the token only when asked for (t, then r).
@@ -143,16 +143,28 @@ const procState: Record<ProcessInfo["state"], [string, (t: string) => string, st
 };
 const leaseText = {reused: green("复用"), started: cyan("新进程"), rebuilt: yellow("重建"), oneshot: yellow("一次性")};
 
+// Each backend's state, as reported by the last status check.
+const backendsOf = (v: View) => v.health ? v.health.backends ?? [{name: "Claude Code", ...v.health}] : [];
 function header(v: View, cols: number) {
-  const h = v.health;
-  const claude = !h ? dim("检查中") : h.loggedIn ? green("● 已登录") : h.available ? red("● 未登录") : red("● 找不到");
+  const each = backendsOf(v);
+  // A backend that is not installed is a choice, not an alarm, unless none is usable.
+  const usable = each.some(b => b.loggedIn);
+  const state = (b: {available: boolean; loggedIn: boolean}) => b.loggedIn ? green("● 已登录")
+    : b.available ? (usable ? yellow : red)("● 未登录") : usable ? dim("○ 未安装") : red("● 找不到");
   const host = v.host.includes(":") ? `[${v.host}]` : v.host;
   const sep = dim(" │ ");
-  const parts = [bold(key(" A-tether 服务端 ")) + " " + version, dim("监听 ") + `${host}:${v.port}`, dim("Claude Code ") + claude,
+  const parts = [bold(key(" A-tether 服务端 ")) + " " + version, dim("监听 ") + `${host}:${v.port}`,
+    ...(each.length ? each.map(b => dim(b.name + " ") + state(b)) : [dim("后端 检查中")]),
     dim("协议 ") + protocol, dim("运行 ") + duration(v.now - v.boot)];
   const right = dim(clock(v.now));
   let left = parts.join(sep);
-  while (width(left) + width(right) + 1 > cols && parts.length > 2) { parts.splice(parts.length - 2, 1); left = parts.join(sep); }
+  // Too narrow: drop the protocol, the run time and the address before any backend's state.
+  for (const drop of [parts.length - 2, parts.length - 1, 1].map(i => parts[i])) {
+    if (width(left) + width(right) + 1 <= cols) break;
+    parts.splice(parts.indexOf(drop), 1);
+    left = parts.join(sep);
+  }
+  while (width(left) + width(right) + 1 > cols && parts.length > 1) { parts.pop(); left = parts.join(sep); }
   const gap = cols - width(left) - width(right);
   return gap > 0 ? left + " ".repeat(gap) + right : fit(left, cols);
 }
@@ -161,10 +173,23 @@ function banners(v: View, cols: number) {
   const out: string[] = [];
   const h = v.health;
   const bar = (code: string, text: string) => `\x1b[${code}m` + fit(" " + text, cols) + "\x1b[0m";
-  if (h && !h.loggedIn) {
-    out.push(bar("97;41", h.diagnostic ? "Claude Code 状态检查失败：" + safe(h.detail ?? "原因不明") + "。详情见最近动作。"
-      : h.available ? "Claude Code 尚未登录或登录已失效。在这台电脑上运行 claude auth login，A 端的请求会收到 login 错误。"
-      : "找不到 Claude Code。检查服务进程的 PATH，或在 settings.json 里把 server.claude 设为绝对路径。"));
+  const each = backendsOf(v);
+  const usable = !!h?.loggedIn;
+  const advice: Record<string, {login: string; setting: string}> = {
+    "Claude Code": {login: "claude auth login", setting: "server.claude"}, "Codex": {login: "codex login", setting: "server.codex"}};
+  for (const b of each) {
+    if (b.loggedIn && b.detail) {
+      out.push(bar("30;43", `${b.name} 已登录，但模型目录获取失败：${safe(b.detail)}。它的模型暂时不可用，详情见最近动作。`));
+      continue;
+    }
+    if (b.loggedIn || (!b.available && usable)) continue;
+    const how = advice[b.name] ?? {login: "它的登录命令", setting: "settings.json"};
+    // Red when nothing works; yellow when only this backend's models are missing.
+    const color = usable ? "30;43" : "97;41";
+    const effect = usable ? `它的模型暂时不可用。` : `A 端的请求会收到 ${b.available ? "login" : "unavailable"} 错误。`;
+    out.push(bar(color, b.diagnostic ? `${b.name} 状态检查失败：` + safe(b.detail ?? "原因不明") + "。详情见最近动作。"
+      : b.available ? `${b.name} 尚未登录或登录已失效${b.detail ? "（" + safe(b.detail) + "）" : ""}。在这台电脑上运行 ${how.login}，${effect}`
+      : `找不到 ${b.name}。检查服务进程的 PATH，或在 settings.json 里把 ${how.setting} 设为绝对路径。`));
   }
   if (!isLoopback(v.host)) out.push(bar("30;43", "服务监听在非本机地址，令牌以明文 HTTP 传输，同一网络中的设备都能连接。只在可信网络里这样用。"));
   return out;
@@ -243,16 +268,16 @@ function clientsPanel(v: View, ui: Ui, w: number, h: number, focus: boolean) {
 
 function processesPanel(v: View, ui: Ui, w: number, h: number, focus: boolean) {
   const pooled = v.processes.filter(p => p.pooled).length;
-  const title = `Claude 进程 ${dim(`· ${pooled}/${v.server.maxSessions}`)}`;
-  const right = dim("满了回收最久没用的；每个约 50 MB");
-  if (!v.processes.length) return box(title, right, [dim("没有 Claude 进程。A 发来第一个请求时启动，每个 Pi 会话一个，空闲 60 分钟后回收。")], w, h, focus);
+  const title = `模型进程 ${dim(`· ${pooled}/${v.server.maxSessions}`)}`;
+  const right = dim("满了回收最久没用的");
+  if (!v.processes.length) return box(title, right, [dim("没有模型进程。A 发来第一个请求时启动，每个 Pi 会话一个，空闲 60 分钟后回收。")], w, h, focus);
   const sel = choose(ui, "processes", v.processes, pidKey);
   const cells = v.processes.map(p => {
     const [label, color, dot] = procState[p.state];
     const idle = v.now - p.lastUsed;
     const left = p.reclaimAt === undefined ? 0 : p.reclaimAt - v.now;
     return {
-      pid: String(p.pid ?? "?"), state: color(dot + " " + label), owner: p.owner ? v.hostOf(p.owner) : dim("—"),
+      pid: String(p.pid ?? "?"), backend: safe(p.backend ?? "—"), state: color(dot + " " + label), owner: p.owner ? v.hostOf(p.owner) : dim("—"),
       model: modelName(p.model), effort: p.effort ?? dim("—"), history: p.history + " 条",
       pending: p.pending.length ? yellow(String(p.pending.length)) + " " + dim(p.pending.map(safe).join(" ")) : dim("—"),
       reuses: String(p.reuses), age: duration(v.now - p.started),
@@ -263,6 +288,7 @@ function processesPanel(v: View, ui: Ui, w: number, h: number, focus: boolean) {
   });
   const rows = table([
     {title: "PID", cells: cells.map(c => c.pid), drop: 0},
+    {title: "后端", cells: cells.map(c => c.backend), drop: 1},
     {title: "状态", cells: cells.map(c => c.state), drop: 0},
     {title: "A 端", cells: cells.map(c => c.owner), drop: 3, flex: true},
     {title: "模型", cells: cells.map(c => c.model), drop: 2, flex: true},
@@ -364,11 +390,11 @@ function dialog(v: View, ui: Ui, modal: Modal, cols: number): {title: string; li
   const inner = Math.min(cols - 8, 84);
   switch (modal.type) {
     case "help": return {title: "帮助", lines: [
-      kv("Tab / ⇧Tab", "在 A 端、Claude 进程、进行中的请求、最近动作之间切换"),
+      kv("Tab / ⇧Tab", "在 A 端、模型进程、进行中的请求、最近动作之间切换"),
       kv("1 2 3 4", "直接跳到对应面板"),
       kv("↑ ↓ / j k", "选择行；在最近动作里向前翻"),
       kv("Enter", "查看选中项的详情"),
-      kv("x", "结束选中的 Claude 进程（要确认）"),
+      kv("x", "结束选中的模型进程（要确认）"),
       kv("c", "取消选中的请求（要确认），A 会收到「请求已取消」"),
       kv("A 的状态", "请求中、空闲（Pi 开着）、失联（ping 没到）、已退出（Pi 正常退出）"),
       kv("f / 空格", "筛选最近动作 / 暂停滚动"),
@@ -388,10 +414,10 @@ function dialog(v: View, ui: Ui, modal: Modal, cols: number): {title: string; li
     }
     case "process": {
       const p = v.processes.find(p => p.pid === modal.pid);
-      if (!p) return {title: "Claude 进程", lines: [dim(`进程 ${modal.pid} 已经结束。`), "", hint([["Esc", "关闭"]])]};
+      if (!p) return {title: "模型进程", lines: [dim(`进程 ${modal.pid} 已经结束。`), "", hint([["Esc", "关闭"]])]};
       const [label, color, dot] = procState[p.state];
       const request = v.requests.find(r => r.lease?.pid === p.pid);
-      return {title: `Claude 进程 ${p.pid}`, lines: [
+      return {title: `${safe(p.backend ?? "模型")} 进程 ${p.pid}`, lines: [
         kv("状态", color(dot + " " + label) + (request ? dim(` · 正在处理请求 ${short(request.id)}`) : "")),
         kv("A 端", p.owner ? v.hostOf(p.owner) : "—"),
         kv("模型", modelName(p.model) + (p.effort ? dim(" · 推理 " + p.effort) : "")),
@@ -430,7 +456,7 @@ function dialog(v: View, ui: Ui, modal: Modal, cols: number): {title: string; li
         kv("最近 ping", c.pinged ? duration(v.now - c.pinged) + " 前" : dim("没有，A 不是 Pi 插件")),
         kv("最近活动", duration(v.now - c.lastSeen) + " 前"),
         kv("今天请求", String(c.today)),
-        kv("Claude 进程", procs.length ? procs.map(p => p.pid).join(", ") : "—"),
+        kv("模型进程", procs.length ? procs.map(p => p.pid).join(", ") : "—"),
         "", hint([["Esc", "关闭"]])]};
     }
     case "kill": {
@@ -438,9 +464,9 @@ function dialog(v: View, ui: Ui, modal: Modal, cols: number): {title: string; li
       if (!p) return {title: "结束进程", danger: true, lines: [dim("进程已经结束。"), "", hint([["Esc", "关闭"]])]};
       const request = v.requests.find(r => r.lease?.pid === p.pid);
       return {title: "结束进程", danger: true, lines: [
-        `结束 Claude 进程 ${p.pid}？它持有 ${p.history} 条历史。`,
+        `结束 ${safe(p.backend ?? "模型")} 进程 ${p.pid}？它持有 ${p.history} 条历史。`,
         `${p.owner ? v.hostOf(p.owner) : "A"} 下次请求时会从完整历史重建，那一轮会慢一些。`,
-        ...(request ? [yellow(`它正在处理请求 ${short(request.id)}，A 会收到「C 上的 Claude Code 调用失败」。`)] : []),
+        ...(request ? [yellow(`它正在处理请求 ${short(request.id)}，A 会收到「C 上的 ${safe(p.backend ?? "模型 CLI")} 调用失败」。`)] : []),
         "", hint([["y", "结束"], ["Esc", "取消"]])]};
     }
     case "cancel": {
@@ -452,9 +478,9 @@ function dialog(v: View, ui: Ui, modal: Modal, cols: number): {title: string; li
         "", hint([["y", "取消请求"], ["Esc", "返回"]])]};
     }
     case "quit": return {title: "停止服务", danger: true, lines: [
-      `停止 A-tether 服务？${v.requests.length ? `进行中的 ${v.requests.length} 个请求会被中断，` : ""}${v.processes.length} 个 Claude 进程会被结束。`,
+      `停止 A-tether 服务？${v.requests.length ? `进行中的 ${v.requests.length} 个请求会被中断，` : ""}${v.processes.length} 个模型进程会被结束。`,
       "", hint([["q", "停止"], ["Esc", "取消"]])]};
-    case "stopping": return {title: "停止服务", lines: ["正在停止：结束 Claude 进程，清理临时文件……"]};
+    case "stopping": return {title: "停止服务", lines: ["正在停止：结束模型进程，清理临时文件……"]};
   }
 }
 
@@ -559,7 +585,7 @@ export function keys(chunk: string) {
 }
 
 // ---------- terminal ----------
-// Resident set size per process group, in KB. Claude runs in its own group, so the
+// Resident set size per process group, in KB. Each model CLI runs in its own group, so the
 // group's total counts the CLI and anything it started.
 function sampleMemory(signal: AbortSignal, done: (rss: Map<number, number>) => void) {
   execFile("ps", ["-A", "-o", "pgid=,rss="], {timeout: 3000, signal}, (error, stdout) => {
@@ -586,11 +612,11 @@ export function tuiConsole({token, fresh, host, port}: {token: string; fresh: bo
     let stoppedAt = Infinity;
     const mark = () => { stoppedAt = Math.min(stoppedAt, Date.now()); };
     const quit = () => { mark(); stop(); };
-    // A stop that hangs (a Claude process that will not let go) can be cut short with a
+    // A stop that hangs (a model process that will not let go) can be cut short with a
     // second Ctrl+C or signal, as before the TUI. The terminal is restored first.
     const force = () => {
       restore();
-      saved.error("A-tether 没有等清理完成就退出了，可能有 Claude 进程留在后台。");
+      saved.error("A-tether 没有等清理完成就退出了，可能有模型进程留在后台。");
       process.exit(130);
     };
     const signalled = () => { if (stoppedAt < Infinity) force(); else mark(); };
@@ -634,8 +660,10 @@ export function tuiConsole({token, fresh, host, port}: {token: string; fresh: bo
     const slow = () => {
       try { server = loadSettings().server; } catch {} // a broken file is reported on the next request
       sampleMemory(closing.signal, sample => { rss = sample; });
-      // While Claude Code is not logged in, check again so the banner goes once it is.
-      if (monitor.health && !monitor.health.loggedIn && !checking && Date.now() - monitor.health.at > 30_000) {
+      // While a backend is not logged in, check again so the banner goes once it is.
+      const h = monitor.health;
+      const waiting = h && (!h.loggedIn || (h.backends ?? []).some(b => b.available && !b.loggedIn));
+      if (h && waiting && !checking && Date.now() - h.at > 30_000) {
         checking = true;
         monitor.backend.status(closing.signal).then(h => { monitor.status(h); }, () => {}).finally(() => { checking = false; });
       }
@@ -671,7 +699,7 @@ export function tuiConsole({token, fresh, host, port}: {token: string; fresh: bo
       monitor.quiet = false;
       // Failures only lived on the TUI screen; leave them in the terminal's scrollback.
       const errors = monitor.entries.filter(e => e.tag === "error" && e.at < stoppedAt);
-      console.log(`A-tether 已停止${processes ? `：结束了 ${processes} 个 Claude 进程` : ""}，临时文件已清理。`);
+      console.log(`A-tether 已停止${processes ? `：结束了 ${processes} 个模型进程` : ""}，临时文件已清理。`);
       if (errors.length) {
         console.log(`这次运行中的错误（${errors.length > 20 ? `最近 20 条，共 ${errors.length} 条` : errors.length + " 条"}）：`);
         for (const e of errors.slice(-20)) console.log(`  ${new Date(e.at).toISOString()} ${safe(e.text)}`);

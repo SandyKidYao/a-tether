@@ -1,5 +1,6 @@
-// Opt-in: invokes the real remote Claude account through this machine's ~/.a-tether/settings.json
-// (token and client.url) and the port forward to C.
+// Opt-in: invokes the real model account on C through this machine's ~/.a-tether/settings.json
+// (token and client.url) and the port forward to C. `--model <id>` picks one of C's
+// models, such as a GPT model on Codex; without it, C's recommended (first) model.
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {spawn} from "node:child_process";
@@ -23,7 +24,7 @@ await mkdir(project);
 async function run(tools, prompt) {
   const args = [join(root,"node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
     "--offline","--no-session","--no-extensions","--no-skills","--no-context-files","--no-mcp","--no-approve",
-    "-e",join(root,"src/frontends/pi/extension.ts"),"--model","a-tether/default","--mode","json","-p",
+    "-e",join(root,"src/frontends/pi/extension.ts"),"--model","a-tether/"+model,"--mode","json","-p",
     ...(tools ? ["--tools",tools] : ["--no-tools"]),prompt];
   const child = spawn(process.execPath,args,{
     cwd:project,stdio:["ignore","pipe","inherit"],
@@ -45,11 +46,17 @@ async function run(tools, prompt) {
   assert.equal(final?.stopReason,"stop",final?.errorMessage);
   return {results,streamed,requests,text:final.content.filter(b=>b.type==="text").map(b=>b.text).join("")};
 }
-// C reports how many Claude processes it started and how many requests an existing
+// C reports how many model processes it started and how many requests an existing
 // one served, which shows whether a conversation kept its process.
 const config = JSON.parse(settings);
 const url = config.client?.url ?? "http://127.0.0.1:" + (config.server?.port ?? 7310);
 const headers = {authorization:"Bearer " + config.token, [header.protocol]:protocol};
+const flag = process.argv.indexOf("--model");
+const listed = await (await fetch(url+"/v1/models",{headers})).json();
+if (!Array.isArray(listed) || !listed.length) throw new Error("C lists no models: " + JSON.stringify(listed));
+const model = flag > 0 ? process.argv[flag + 1] : listed[0].id;
+if (!listed.some(m => m.id === model)) throw new Error(`C has no model ${model}; it has ${listed.map(m => m.id).join(", ")}`);
+console.log("Model: " + model);
 async function sessions() {
   const health = await (await fetch(url+"/v1/health",{headers})).json();
   assert(health.sessions, "C runs a server older than 0.2.0");
@@ -58,7 +65,7 @@ async function sessions() {
 // One request straight to C, without Pi; returns the final assistant message.
 async function ask(messages) {
   const id = crypto.randomUUID();
-  const res = await fetch(url+"/v1/turns/"+id,{method:"POST",headers,body:JSON.stringify({model:"default",context:{add:messages}})});
+  const res = await fetch(url+"/v1/turns/"+id,{method:"POST",headers,body:JSON.stringify({model,context:{add:messages}})});
   for (const line of (await res.text()).split("\n").filter(Boolean)) {
     const frame = JSON.parse(line);
     if (frame.type === "error") throw new Error("C error: " + frame.code);
@@ -69,7 +76,7 @@ async function ask(messages) {
 try {
   const text = await run(null,"Reply with just these words: Tether stream ready.");
   assert(text.streamed.includes("Tether stream ready"));
-  console.log("PASS Pi received Claude text_delta");
+  console.log("PASS Pi received text_delta");
   const marker = randomBytes(12).toString("hex");
   const expected = "VERIFIED-" + marker;
   await writeFile(join(project,"marker.txt"),marker+"\n");
@@ -83,13 +90,13 @@ try {
   const bash = JSON.stringify(turn.results[2].result);
   assert(bash.includes(project) && bash.includes(expected));
   assert(turn.text.includes(expected));
-  console.log("PASS A read -> edit -> bash; cwd, edited file and final Claude answer match");
+  console.log("PASS A read -> edit -> bash; cwd, edited file and final answer match");
   const after = await sessions();
   const counts = `${turn.requests} requests, started +${after.started - before.started}, reused +${after.reused - before.reused}`;
-  assert.equal(after.started - before.started, 1, "one Claude process for the whole tool loop: " + counts);
+  assert.equal(after.started - before.started, 1, "one model process for the whole tool loop: " + counts);
   // Every request after the first carries tool results to the process that waits for them.
   assert(after.reused - before.reused >= turn.requests - 1 && turn.requests >= 2, "each tool result went back to the waiting process: " + counts);
-  console.log("PASS C served the tool loop from one Claude process (" + counts + ")");
+  console.log("PASS C served the tool loop from one model process (" + counts + ")");
   const first = [{role:"user",content:"Remember the word lantern. Reply with just: noted.",timestamp:Date.now()}];
   const reply = await ask(first);
   const start = await sessions();
@@ -97,7 +104,7 @@ try {
   const end = await sessions();
   assert.deepEqual([end.started - start.started, end.reused - start.reused], [0, 1]);
   assert.match(second.content.filter(b=>b.type==="text").map(b=>b.text).join(""), /lantern/i);
-  console.log("PASS a second user message continued the same Claude process");
+  console.log("PASS a second user message continued the same model process");
 } finally {
   await rm(dir,{recursive:true,force:true});
 }

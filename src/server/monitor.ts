@@ -3,7 +3,7 @@
 // names and error codes. Conversation content, tool arguments and the token never
 // get here. In plain mode the console prints exactly what C printed before the TUI.
 import type { IncomingMessage } from "node:http";
-import type { Backend, Lease, ProcessExit } from "../backends/backend.ts";
+import type { Backend, Health, Lease, ProcessExit } from "../backends/backend.ts";
 import { clientId, header, hostLabel } from "../shared/protocol.ts";
 
 export type Tag = "request" | "process" | "client" | "system" | "error";
@@ -36,7 +36,7 @@ export type ActiveRequest = {
   lease?: Lease;
 };
 
-export type Health = {available: boolean; loggedIn: boolean; diagnostic: boolean; detail?: string};
+export type { Health };
 
 const maxEntries = 500;
 const maxClients = 64;
@@ -97,7 +97,7 @@ export class Monitor {
     this.add("system", level, text);
   }
   // One line per failure: time, request ID prefix, code and a clipped diagnostic from
-  // Claude Code. Conversation content and tool data are never logged.
+  // the model CLI. Conversation content and tool data are never logged.
   diagnostic(id: string, code: string, detail = "") {
     const clipped = clip(detail);
     const text = `${short(id)} ${code}${clipped ? ": " + clipped : ""}`;
@@ -114,11 +114,16 @@ export class Monitor {
     for (const client of this.clients.values()) client.today = 0;
   }
 
+  // Notes each backend whose login or presence changed since the last check.
   status(health: Health) {
-    const changed = !this.health || this.health.loggedIn !== health.loggedIn || this.health.available !== health.available;
+    const each = (h: Health) => h.backends ?? [{name: this.backend.name, ...h}];
+    const before = new Map(this.health ? each(this.health).map(b => [b.name, b]) : []);
+    const first = !this.health;
     this.health = {...health, at: this.now()};
-    if (changed && this.entries.length) {
-      this.note("system", health.loggedIn ? "ok" : "error", "Claude Code " + (health.loggedIn ? "已登录" : health.available ? "未登录或登录已失效" : "找不到"));
+    if (!first && this.entries.length) for (const b of each(health)) {
+      const old = before.get(b.name);
+      if (old && old.loggedIn === b.loggedIn && old.available === b.available) continue;
+      this.note("system", b.loggedIn ? "ok" : health.loggedIn ? "warn" : "error", b.name + " " + (b.loggedIn ? "已登录" : b.available ? "未登录或登录已失效" : "找不到"));
     }
     return health;
   }
@@ -233,6 +238,6 @@ export class Monitor {
     if (exit.pid !== undefined) this.owners.delete(exit.pid);
     if (exit.why === "shutdown") return;
     const level: Level = exit.why === "killed" || exit.why === "lost" ? "warn" : "info";
-    this.note("process", level, `进程 ${exit.pid ?? "?"} 已结束 · ${exits[exit.why]}${exit.history ? `（释放 ${exit.history} 条历史）` : ""}`);
+    this.note("process", level, `${exit.backend ? exit.backend + " " : ""}进程 ${exit.pid ?? "?"} 已结束 · ${exits[exit.why]}${exit.history ? `（释放 ${exit.history} 条历史）` : ""}`);
   }
 }

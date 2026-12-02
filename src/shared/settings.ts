@@ -11,7 +11,7 @@ export const settingsPath = () => join(homedir(), ".a-tether", "settings.json");
 
 export type Settings = {
   token?: string;
-  server: {host: string; port: number; claude: string; allowUsageCredits: boolean; maxSessions: number;
+  server: {host: string; port: number; claude: string; codex: string; allowUsageCredits: boolean; maxSessions: number;
     heartbeatInterval: number; heartbeatTimeout: number; exitGrace: number};
   client: {url: string; pi?: string};
 };
@@ -88,7 +88,7 @@ export function loadSettings(file = settingsPath()): Settings {
   return {
     token: raw.token as string | undefined,
     server: {host: text(server, "server.host") ?? "127.0.0.1", port: port as number,
-      claude: text(server, "server.claude") ?? "claude", allowUsageCredits: allowUsageCredits as boolean,
+      claude: text(server, "server.claude") ?? "claude", codex: text(server, "server.codex") ?? "codex", allowUsageCredits: allowUsageCredits as boolean,
       maxSessions: maxSessions as number, heartbeatInterval: heartbeatInterval as number, heartbeatTimeout: heartbeatTimeout as number,
       exitGrace: exitGrace as number},
     client: {url: origin, pi: text(client, "client.pi")},

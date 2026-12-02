@@ -1,5 +1,3 @@
-import {spawn} from "node:child_process";
-import {createInterface} from "node:readline";
 import {randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {homedir} from "node:os";
@@ -7,6 +5,7 @@ import {join} from "node:path";
 import {getBuiltinModels} from "@earendil-works/pi-ai/providers/all";
 import {api, providerId, defaultUrl} from "../../shared/protocol.ts";
 import {loadSettings} from "../../shared/settings.ts";
+import {spawnGroup} from "../spawn.ts";
 
 export const isolated = ["-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
   "--settings", JSON.stringify({disableAllHooks:true}), "--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk"];
@@ -24,7 +23,6 @@ function settingsToken(env:NodeJS.ProcessEnv) {
 }
 
 // Starts the configured CLI in its own process group with an isolated environment.
-// `closed` settles once the process and its pipes are gone; `stop` kills the group.
 export function spawnClaude(args:string[], options:{cwd?: string; env?: NodeJS.ProcessEnv}) {
   const env = {...process.env, ...options.env};
   const command = loadSettings().server.claude;
@@ -39,30 +37,7 @@ export function spawnClaude(args:string[], options:{cwd?: string; env?: NodeJS.P
   Object.assign(env,{ENABLE_TOOL_SEARCH:"false", CLAUDE_CODE_DISABLE_FILE_MENTIONS:"1",
     CLAUDE_CODE_DISABLE_AUTO_MEMORY:"1", CLAUDE_CODE_DISABLE_CLAUDE_MDS:"1", DISABLE_AUTOUPDATER:"1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1", DISABLE_TELEMETRY:"1"});
-  const child = spawn(command,args,{cwd:options.cwd,env,detached:process.platform!=="win32",windowsHide:true,
-    stdio:["pipe","pipe","pipe"]});
-  // Keep only a short stderr tail for the C diagnostic log.
-  let stderr = "";
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data",(data:string)=>{stderr=(stderr+data).slice(-4096);});
-  const closed = new Promise<number>((resolve,reject)=>{
-    child.once("error",reject);
-    child.once("close",code=>resolve(code ?? -1));
-  });
-  const stop = () => {
-    if (!child.pid) return;
-    if (process.platform === "win32") {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      spawn("taskkill",["/pid",String(child.pid),"/t","/f"],{stdio:"ignore",windowsHide:true}).on("error",()=>child.kill());
-    } else {
-      try { process.kill(-child.pid,"SIGKILL"); } catch { child.kill(); }
-    }
-  };
-  // A CLI launcher can exit while a descendant still owns its pipes.
-  if (process.platform !== "win32") child.once("exit",stop);
-  child.stdin.on("error",()=>{}); // A short-lived CLI can exit before consuming stdin.
-  const lines = createInterface({input:child.stdout,crlfDelay:Infinity});
-  return {child, closed, stop, lines, stderr:()=>stderr.trim()};
+  return spawnGroup(command,args,{cwd:options.cwd,env});
 }
 
 type ProcessOptions = {signal?: AbortSignal; cwd?: string; env?: NodeJS.ProcessEnv; input?: string; onLine(line:string):void};
@@ -109,9 +84,10 @@ export async function getClaudeStatus(env:NodeJS.ProcessEnv, signal?:AbortSignal
     return {available,loggedIn:false,diagnostic:available,detail};
   }
 }
+export const backendName = "Claude Code";
 export async function discoverClaudeModels(env:NodeJS.ProcessEnv, signal?:AbortSignal) {
   const request_id = randomUUID();
-  const models = new Map<string,ReturnType<typeof modelEntry>>();
+  const rows: Row[] = [];
   const input = JSON.stringify({type:"control_request",request_id,request:{subtype:"initialize"}})+"\n";
   const {code, stderr} = await invoke([...isolated,...streaming,"--mcp-config",'{"mcpServers":{}}'],{
     env,signal:deadline(signal),input,onLine(line) {
@@ -120,20 +96,36 @@ export async function discoverClaudeModels(env:NodeJS.ProcessEnv, signal?:AbortS
       const reply = event.response;
       if (event.type !== "control_response" || reply?.request_id !== request_id || reply.subtype !== "success") return;
       for (const row of reply.response.models) {
-        if (typeof row.value !== "string" || typeof row.displayName !== "string") continue;
-        const model = modelEntry(row);
-        models.set(model.id,model);
+        if (typeof row.value === "string" && typeof row.displayName === "string") rows.push(row);
       }
     },
   });
-  if (code || !models.size) throw new Error(["Model discovery failed", "exit "+code, stderr].filter(Boolean).join("; "));
-  return [...models.values()];
+  const models = catalog(rows);
+  if (code || !models.length) throw new Error(["Model discovery failed", "exit "+code, stderr].filter(Boolean).join("; "));
+  return models;
 }
-function modelEntry(row:{value:string; resolvedModel?:string; displayName:string; supportsEffort?:boolean}) {
-  const resolved = (row.resolvedModel || row.value).replace(/\[1m\]$/i,"");
-  const id = row.value === "default" ? "default" : resolved;
+type Row = {value:string; resolvedModel?:string; displayName:string; supportsEffort?:boolean};
+const resolvedId = (row:Row) => (row.resolvedModel || row.value).replace(/\[1m\]$/i,"");
+// The CLI lists a "default" alias next to concrete models. Only concrete models are
+// offered: the one the alias resolves to comes first, as C's recommended model, and the
+// alias itself is listed under that ID only when no other row names it.
+export function catalog(rows:Row[]) {
+  const models = new Map<string,ReturnType<typeof modelEntry>>();
+  const alias = rows.find(row=>row.value === "default");
+  for (const row of rows) {
+    if (row === alias) continue;
+    const model = modelEntry(row);
+    if (!models.has(model.id)) models.set(model.id,model);
+  }
+  const recommended = alias?.resolvedModel ? resolvedId(alias) : undefined;
+  if (recommended && !models.has(recommended)) models.set(recommended,modelEntry(alias!));
+  const list = [...models.values()];
+  return recommended ? [...list.filter(m=>m.id===recommended),...list.filter(m=>m.id!==recommended)] : list;
+}
+function modelEntry(row:Row) {
+  const resolved = resolvedId(row);
   const known = getBuiltinModels("anthropic").find(m=>m.id===resolved);
-  return {id, route:row.value, name:row.displayName, api, provider:providerId, baseUrl:defaultUrl,
+  return {id:resolved, route:row.value, backend:backendName, name:row.displayName, api, provider:providerId, baseUrl:defaultUrl,
     cost:known?.cost ?? {input:0,output:0,cacheRead:0,cacheWrite:0}, reasoning:row.supportsEffort ?? known?.reasoning ?? false,
     contextWindow:row.resolvedModel?.endsWith("[1m]") ? 1000000 : known?.contextWindow ?? 200000,
     maxTokens:known?.maxTokens ?? 64000, input:["text","image"] as ("text"|"image")[]};

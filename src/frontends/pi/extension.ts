@@ -74,7 +74,7 @@ export const remoteStream: StreamFunction<string, SimpleStreamOptions> = (model,
           if (!Number.isInteger(frame?.n) || frame.n > n + 1) throw new Failed(messages.malformed);
           if (frame.n <= n) continue; // sent again after a reconnect
           n = frame.n;
-          if (frame.type === "error") throw new Failed(errorMessage(frame.code));
+          if (frame.type === "error") throw new Failed(errorMessage(frame.code, frame.backend));
           const event = frame.event;
           if (frame.type === "done" && event?.type === "done") {
             remember(replies, digest(JSON.stringify(event.message)), 256);
@@ -229,9 +229,20 @@ export const remoteStream: StreamFunction<string, SimpleStreamOptions> = (model,
   return stream;
 };
 
-export default function extension(pi: ExtensionAPI) {
+// Pi resolves --model from the models it already knows and refreshes them over the
+// network only later, so the models C has now are registered up front. Without an
+// answer from C within a few seconds, Pi's stored list and /model fill in.
+async function currentModels(timeout = 3000) {
+  try {
+    const models = await (await request("/v1/models", {timeout})).json();
+    return Array.isArray(models) ? models : [];
+  } catch { return []; }
+}
+
+export default async function extension(pi: ExtensionAPI) {
+  const models = await currentModels();
   pi.registerProvider(createProvider({
-    id: providerId, name: "A-tether · Remote Claude", baseUrl: defaultUrl,
+    id: providerId, name: "A-tether", baseUrl: defaultUrl,
     // Always report the provider as configured so its models stay listed. A missing
     // or wrong token is explained when Pi starts and on each request instead.
     auth: {apiKey: {
@@ -239,8 +250,7 @@ export default function extension(pi: ExtensionAPI) {
       async check() { return {type:"api_key", source:displayPath}; },
       async resolve() { return {auth:{apiKey:"a-tether"}, source:displayPath}; },
     }},
-    models: [{ id:"default", name:"Default (C)", api, provider:providerId, baseUrl:defaultUrl, reasoning:true,
-      input:["text","image"], contextWindow:200000, maxTokens:64000, cost:{input:0,output:0,cacheRead:0,cacheWrite:0} }],
+    models,
     async fetchModels({signal}) { return (await request("/v1/models", {signal, timeout: 60_000})).json(); },
     api: {stream: remoteStream, streamSimple: remoteStream},
   }));
@@ -265,7 +275,7 @@ export default function extension(pi: ExtensionAPI) {
     if (event.reason === "quit") await link.bye();
   });
   pi.registerCommand("a-tether-status", {
-    description: "Check Claude Code login on C and measure the link to C",
+    description: "Check the model CLIs' login on C and measure the link to C",
     handler: async (_args, ctx) => {
       try {
         ctx.ui.notify("正在检查 C 并测量链路，弱网下可能要一分钟…", "info");

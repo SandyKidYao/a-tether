@@ -65,7 +65,7 @@ test("cancelling, deleting and quitting reap C workers, a broken connection does
     const id = randomUUID();
     const stream = mode === "cancel" ? remoteStream(models[0],context,{signal:controller.signal}) : undefined;
     const response = stream ? undefined : await fetch(url+"/v1/turns/"+id,{
-      method:"POST", headers, body:JSON.stringify({model:"default",context:{add:context.messages}}), signal:controller.signal,
+      method:"POST", headers, body:JSON.stringify({model:"claude-test-1",context:{add:context.messages}}), signal:controller.signal,
     });
     await until(() => existsSync(worker));
     const info = JSON.parse(await readFile(worker,"utf8"));

@@ -3,14 +3,17 @@ import test from "node:test";
 import {chmod, mkdtemp, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {findPi, piArgs} from "../src/frontends/pi/cli.ts";
+import {findPi, piArgs, wantsModel} from "../src/frontends/pi/cli.ts";
 import {useHome} from "./helpers.ts";
 
-test("a-tether-pi adds the extension and default model, but passes subcommands through", () => {
-  const [flag, extension, ...rest] = piArgs(["-p", "hi"]);
+test("a-tether-pi adds the extension and C's recommended model, but passes subcommands through", () => {
+  const [flag, extension, ...rest] = piArgs(["-p", "hi"], "claude-test-1");
   assert.equal(flag, "-e");
   assert.match(extension, /extension\.ts$/);
-  assert.deepEqual(rest, ["--model", "a-tether/default", "-p", "hi"]);
+  assert.deepEqual(rest, ["--model", "a-tether/claude-test-1", "-p", "hi"]);
+  assert.deepEqual(piArgs(["-p", "hi"]).slice(2), ["-p", "hi"], "without an answer from C, Pi picks the model");
+  assert.equal(wantsModel(["--model", "x"]), false);
+  assert.equal(wantsModel(["install", "npm:@a-tether/pi"]), false);
   assert.deepEqual(piArgs(["--model", "a-tether/claude-opus-5-5"]).slice(2), ["--model", "a-tether/claude-opus-5-5"]);
   assert.deepEqual(piArgs(["--model=x"]).slice(2), ["--model=x"]);
   assert.deepEqual(piArgs(["install", "npm:@a-tether/pi"]), ["install", "npm:@a-tether/pi"]);
