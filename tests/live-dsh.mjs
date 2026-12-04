@@ -137,7 +137,10 @@ try {
     // enabled after a few seconds.
     for (let i = 0; i < 60 && !await read(`!!document.querySelector("[data-a-tether-status]")`); i++) await delay(500);
     for (let i = 0; i < 30 && await read(`document.body.innerText.includes("预览版说明")`); i++) { await page.click("继续"); await delay(1000); }
-    const wrong = await read(`document.querySelector("[data-a-tether-status]")?.getAttribute("data-a-tether-status")`);
+    // The light says "connecting" until the plugin's first ping is back.
+    const light = `document.querySelector("[data-a-tether-status]")?.getAttribute("data-a-tether-status")`;
+    for (let i = 0; i < 30 && await read(light) === "unknown"; i++) await delay(500);
+    const wrong = await read(light);
     assert.equal(wrong, "token", "the light shows the wrong token");
     await page.shot(join(shots, "dsh-light-token.png"));
     for (const label of ["更多", "设置", "模型"]) { await page.click(label); await delay(1500); }
