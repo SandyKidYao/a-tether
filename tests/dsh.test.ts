@@ -170,6 +170,9 @@ test("S2 S1 S12 without C the picker lists nothing and the Models row says why; 
   assert.deepEqual(models.map(m => m.id), ["claude-opus-5-5", "gpt-test-1", "gpt-test-2"]);
   // The link's state as it is: right after C was unreachable the lost pings still count.
   assert.deepEqual(models[0].badge, badgeOf(link));
+  // The state only: a delay here would be the one of the last listing, while the
+  // sidebar shows the current one.
+  assert.deepEqual(models[0].badge, (link.state as string) === "ok" ? {text: "已连接", tone: "success"} : {text: "网络不稳", tone: "warning"});
   assert.ok(["ok", "unstable"].includes(link.state));
   const resolved = await dsh.adapter.resolveModel(provider, "gpt-test-1");
   assert.ok(resolved.context?.contextWindow && resolved.context.contextWindow > 0);
@@ -385,4 +388,12 @@ test("S14 a plugin reload where the new instance starts first: heartbeats go on 
   }, "pings after the goodbye, beat after beat");
   assert.equal(client().left, undefined);
   assert.ok(next.adapter);
+});
+
+test("S12 the tag beside the models says the link's state, never a delay that would go stale", () => {
+  const tags = Object.fromEntries((["ok", "unstable", "down", "token", "version", "login", "error", "unknown"] as const)
+    .map(state => [state, badgeOf({state})?.text]));
+  assert.deepEqual(tags, {ok: "已连接", unstable: "网络不稳", down: "无法连接 C", token: "令牌不对", version: "版本不一致",
+    login: "C 上未登录", error: "C 返回错误", unknown: undefined});
+  assert.equal(badgeOf({state: "ok"})?.tone, "success");
 });

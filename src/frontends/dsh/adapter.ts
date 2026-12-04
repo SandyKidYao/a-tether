@@ -35,10 +35,12 @@ export function messageFor(code: Code | undefined, message: string) {
   return (code && dshMessages[code]) || message;
 }
 
-// The link's state as a tag beside each model in DSH's picker.
-export function badgeOf(link: Pick<Link, "state" | "rtt">): LlmModelBadge | undefined {
+// The link's state as a tag beside each model in DSH's picker. The state only: DSH reads
+// the tag when it lists the models, so a delay here would be that moment's and go stale.
+// The sidebar light shows the current delay.
+export function badgeOf(link: Pick<Link, "state">): LlmModelBadge | undefined {
   switch (link.state) {
-    case "ok": return {text: `${link.rtt} ms`, tone: "success"};
+    case "ok": return {text: "已连接", tone: "success"};
     case "unstable": return {text: "网络不稳", tone: "warning"};
     case "down": return {text: "无法连接 C", tone: "warning"};
     case "token": return {text: "令牌不对", tone: "warning"};
