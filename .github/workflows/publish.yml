@@ -37,7 +37,7 @@ jobs:
       - name: Publish packages (skips versions already on npm, so reruns are safe)
         run: |
           V=$(node -p "require('./package.json').version")
-          for d in server pi; do
+          for d in server pi dsh; do
             p="@a-tether/$d"
             if npm view "$p@$V" version >/dev/null 2>&1; then
               echo "$p@$V already published, skipping"

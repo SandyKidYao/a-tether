@@ -1,0 +1,5 @@
+# Adds the A-tether model route beside the profile's own providers. The entry id is
+# also the settings namespace the browser half's Models-page card is keyed by.
+- insert:
+    - id: a-tether
+      name: '@a-tether/dsh'

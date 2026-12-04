@@ -22,6 +22,8 @@ import {combine} from "../src/backends/combined.ts";
 import {diagnose} from "../src/client/doctor.ts";
 import {Link, link} from "../src/client/link.ts";
 import {remoteStream} from "../src/frontends/pi/extension.ts";
+import {ATetherAdapter} from "../src/frontends/dsh/adapter.ts";
+import {BlockAssembler, LlmError, type GenerateOptions, type Message as DshMessage} from "@deepseek-ai/dsh-llm";
 import {Contexts} from "../src/server/contexts.ts";
 import {runServer} from "../src/server/http.ts";
 import {Monitor, presence, type ActiveRequest} from "../src/server/monitor.ts";
@@ -517,4 +519,49 @@ test("a GPT reply on Codex survives a broken link the same way", {timeout: 60000
   assert.equal(final.stopReason, "stop", final.errorMessage);
   assert.equal(text, expected, "every delta arrives once, in order");
   assert.deepEqual(ended(monitor), [], "the broken link ended no Codex process");
+});
+
+// The DeepSeek Harness plugin runs its turns through the same code as Pi: a reply that
+// a broken link interrupts goes on where it stopped, and DSH's retry after giving up
+// gets the reply C finished meanwhile.
+async function dshTurn(adapter: ATetherAdapter, messages: DshMessage[], mark?: string, onMark?: () => void) {
+  const assembler = new BlockAssembler();
+  let text = "", fired = false;
+  for await (const chunk of adapter.stream({provider: "a-tether", model: "claude-opus-5-5", messages} as GenerateOptions)) {
+    assembler.push(chunk);
+    if (chunk.type !== "text-delta") continue;
+    text += chunk.text;
+    if (mark && !fired && text.includes(mark)) { fired = true; onMark!(); }
+  }
+  return {text, finish: assembler.finish, replay: assembler.replayState};
+}
+const dshUser = (text: string) => ({id: randomUUID(), role: "user", content: [{type: "text", text}], source: {kind: "user"}}) as unknown as DshMessage;
+
+test("S9 DSH: a link that breaks mid-reply loses nothing, and a retry after giving up gets the finished reply", {timeout: 60000}, async t => {
+  const at = await place(t);
+  const {monitor} = await startC(t, at);
+  const adapter = new ATetherAdapter({link});
+  const shown = new Set<string>();
+  t.after(link.onChange(() => shown.add(link.text())));
+
+  const one = await dshTurn(adapter, [dshUser("DRIP 40 " + randomUUID())], "d5 ", () => { at.proxy.down(); setTimeout(() => at.proxy.up(), 1500); });
+  assert.equal(one.finish.kind, "stop");
+  assert.equal(one.text, dripped(40), "every delta arrives once, in order");
+  assert.ok(one.replay, "the reply keeps its envelope");
+  assert.ok([...shown].some(text => text.includes("重连中")), [...shown].join("\n"));
+  assert.deepEqual(ended(monitor), [], "the broken link ended no process");
+
+  // Away for longer than the timeout: A gives up with an error DSH retries, while C
+  // finishes the reply. The retry is the same request, and C replays it.
+  const list = [dshUser("DRIP 5 " + randomUUID())];
+  await assert.rejects(dshTurn(adapter, list, "d0 ", () => at.proxy.down()),
+    (error: unknown) => error instanceof LlmError && error.code === "TRANSPORT" && /connection lost/.test(error.message));
+  await until(() => monitor.active.size === 0);
+  at.proxy.up();
+  const users1 = users(at);
+  const retried = await dshTurn(adapter, list);
+  assert.equal(retried.finish.kind, "stop");
+  assert.equal(retried.text, dripped(5));
+  assert.equal(users(at), users1, "the model was not asked a second time");
+  assert.ok(monitor.entries.some(e => e.text.includes("重放已生成的结果")));
 });

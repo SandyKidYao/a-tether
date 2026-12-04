@@ -11,13 +11,16 @@
     "check": "tsc --noEmit",
     "test": "node --experimental-transform-types --test tests/*.test.ts",
     "test:live": "node --experimental-transform-types tests/live.mjs",
+    "test:live-dsh": "node tests/live-dsh.mjs",
     "build": "node scripts/build.mjs",
-    "pack:dry": "npm run build && npm pack --dry-run ./packages/server ./packages/pi"
+    "pack:dry": "npm run build && npm pack --dry-run ./packages/server ./packages/pi ./packages/dsh"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.5.2"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "3.19.0",
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@types/node": "^22.19.0",
     "typescript": "~5.9.3"

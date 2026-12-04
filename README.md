@@ -1,8 +1,10 @@
 # A-tether
 
-在电脑 A 上用 [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 开发 A 的本地项目，模型借用电脑 C 上已登录的 Claude Code 或 Codex（两个都登录时可以同时选用）。Pi 在 A 管理会话、执行工具；C 为每个 Pi 会话保留一个模型进程（Claude Code 或 Codex），让模型看到原生的多轮对话和工具调用，会话空闲 60 分钟后回收。A 和 C 也可以是同一台电脑。
+在电脑 A 上用 [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 或 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）开发 A 的本地项目，模型借用电脑 C 上已登录的 Claude Code 或 Codex（两个都登录时可以同时选用）。下文以 Pi 为例，DeepSeek Harness 的用法见「在 A 上使用 DeepSeek Harness」。Pi 在 A 管理会话、执行工具；C 为每个 Pi 会话保留一个模型进程（Claude Code 或 Codex），让模型看到原生的多轮对话和工具调用，会话空闲 60 分钟后回收。A 和 C 也可以是同一台电脑。
 
 **数据边界**　Pi 放入上下文的代码、工具定义、工具结果和对话会发送到 C，再进入模型服务。C 自己不把对话写入磁盘：内容只保存在内存里，一份在模型进程中，一份在 C 的服务进程中（这样 A 每轮只需上传新增的内容）。会话空闲 60 分钟、进程数或内存超过上限、服务退出时释放。例外是 Codex：它会把工具返回的内容写进自己的日志库，关不掉。所以每个 Codex 进程运行在一个只有你能读的私有临时目录里，日志库也在这里，会话结束（空闲回收、被淘汰、服务停止）时整个目录删除；你自己的 `~/.codex` 里不会留下这些内容。登录凭据只由 C 上的官方 CLI 使用，Codex 的临时目录里只有一个指向你 `~/.codex/auth.json` 的链接。A 的每个请求带一个随机客户端 ID（每个 Pi 进程一个，不保存）和 A 的主机名，供 C 的监控界面区分不同的 A；Pi 开着时 A 每隔几秒向 C 发一次很小的心跳。C 端服务在终端里显示监控界面（见「C 端监控界面」），界面上只有请求 ID、模型、计数、工具名、错误码这类元数据；不在终端里运行时只打印启动状态和监听端口（第一次启动时另外打印一次新生成的令牌），请求失败时输出一行诊断（时间、请求 ID 前 8 位、错误码、CLI 报错末尾）。两种方式都不显示、不记录对话内容和工具参数；令牌只在第一次启动时显示一次，以后在监控界面里按 `t` 再按 `r` 才显示。
+
+用 DeepSeek Harness 时，发到 C 的是 DSH 放进上下文的内容，范围与 Pi 相同：系统提示、工具定义、对话和工具结果。其中包括 DSH 给图片附加的说明文字，里面有附件名，DSH 能解析时还有图片在 A 上的本地路径，方便模型之后用 A 上的工具重新查看图片。DSH 历史中途的系统消息会以提醒的形式放进对话。另外，DSH 自己的会话记录里会为每条 C 生成的回复多存一份元数据，供下一轮把回复原样还给 C：签名、回复 ID、用量，以及模型被遮蔽的思考内容（它是加密的，原样保存）。其中不含令牌。令牌只存在 `~/.a-tether/settings.json`，不写进 DSH 的配置和凭据文件。
 
 ## 准备
 
@@ -10,7 +12,7 @@
 - C：至少登录了下面一个，两个都登录时 A 能同时选用两边的模型：
   - Claude Code：`claude auth status` 显示已登录。
   - Codex：`codex login status` 显示已登录（ChatGPT 或 API key 登录都可以，凭据要保存在 `~/.codex/auth.json`，这是默认方式）。C 不加载你在 C 上的 Codex 个人配置（config.toml、AGENTS.md、skills、hooks、MCP 服务），也不让 Codex 执行它自带的任何工具，模型只调用 A 端 Pi 的工具。
-- A：已安装 Pi（A-tether 不会替你安装）：`npm install -g @earendil-works/pi-coding-agent`，确认 `pi --version` 可以运行。
+- A：已安装 Pi（A-tether 不会替你安装）：`npm install -g @earendil-works/pi-coding-agent`，确认 `pi --version` 可以运行。用 DeepSeek Harness 时不需要 Pi，但需要 Node.js 24.22.3 或更高（DSH 的要求），并且 PATH 里有 pnpm（DSH 用它安装插件：`npm install -g pnpm`）。
 - 一种把 A 的本机端口转发到 C 的方式。推荐 SSH 本地端口转发，这需要 C 开着 SSH 服务。
 
 ## 第 1 步：在 C 上启动服务
@@ -75,9 +77,38 @@ pi
 
 **网络不稳时**　连接断开不会让这一轮作废。模型在 C 上继续生成，A 自动重连后从断点接着显示，状态栏期间显示「重连中」。A 连续 2 分钟（`server.heartbeatTimeout`）连不上才报错，交给 Pi 自动重试；如果这时回复已经在 C 上生成完，重试会直接拿到它，不再生成一遍。
 
+## 在 A 上使用 DeepSeek Harness
+
+代替第 4 步。插件支持 DeepSeek Harness 0.2 系列（0.2.2-rc.5 起），在 DSH Web 上验证过。
+
+1. 把插件装进 DSH 的 web profile（只需一次），然后启动或重启 DSH：
+
+   ```sh
+   dsh plugin --profile web add @a-tether/dsh
+   dsh web
+   ```
+
+   没有全局安装 DSH 时，把 `dsh` 换成 `npx -y @deepseek-ai/dsh`。DSH 按 profile 分别装插件，用别的 profile 时把 `web` 换成它的名字。
+2. 填令牌和 C 的地址。做过第 3 步，或 A 和 C 是同一台电脑时，跳过这一步：插件读的就是那个 settings.json。否则点 DSH 侧栏左下角的「更多 → 设置」，在「模型」里找到 A-tether 卡片，填入 C 给出的令牌，地址保持默认的 `http://127.0.0.1:7310`（A 这边的转发端口不是 7310 时改掉），点「保存并测试」。也可以在对话框里运行 `/a-tether-login <令牌> [地址]`，这条命令的参数不会记进会话。两种方式写的都是 `~/.a-tether/settings.json`，与 `login` 命令是同一份；页面上只显示是否已配置，不显示令牌。
+3. 把要开发的项目加成 DSH 的工作区：DSH 不使用启动 `dsh web` 时所在的目录，而是用输入框上方的工作区。点它选「添加工作区…」，在弹出的文件夹窗口里选你的项目，模型的读写和命令都在这个目录里进行。
+4. 在模型选择器的「A-tether」下选择模型。模型 ID 与 Pi 里相同，模型名旁显示链路状态（如「35 ms」「无法连接 C」「令牌不对」）。要把它设为默认模型，在 DSH 的 profile 配置里加：
+
+   ```yaml
+   - id: agent-default-model
+     config:
+       provider: a-tether
+       model: claude-opus-5-5
+   ```
+
+**成功标志**：侧栏左下角显示「A-tether 已连接」和延迟；发送一句「只回复 OK」，能收到回复。点停止可以取消当前请求。
+
+侧栏左下角一直显示 A 到 C 的链路状态，内容与 Pi 的状态栏相同，包括「重连中」「上传中」。有问题时 Models 页的 A-tether 卡片用红字写出原因和处理办法。`/a-tether-status` 做一次链路体检，结果以卡片显示在对话里。断网续传、只传新增内容、同一段对话复用 C 上的模型进程，都与 Pi 相同；连接类错误由 DSH 自动重试，上下文超长时 DSH 自动压缩后重试。
+
+DSH 会为每个新会话额外发一个生成标题的小请求，它也走 C，用 C 上同一个模型的额度，并在 C 上占一个空闲进程，进程池满时最先被回收。
+
 ## A 和 C 是同一台电脑
 
-跳过第 2、3 步：运行 `npx -y @a-tether/server` 后，另开一个终端直接运行 `pi` 或 `npx -y @a-tether/pi`。两端读的是同一个 settings.json，服务生成的令牌插件直接就能用。
+跳过第 2、3 步：运行 `npx -y @a-tether/server` 后，另开一个终端直接运行 `pi` 或 `npx -y @a-tether/pi`，或者启动装了插件的 DSH。两端读的是同一个 settings.json，服务生成的令牌插件直接就能用。
 
 ## 配置文件
 
@@ -151,11 +182,11 @@ npx -y @a-tether/server --version   # C：显示服务版本
 npx -y @a-tether/pi --version       # A：显示插件版本和本机 Pi 的版本
 ```
 
-`-v` 与 `--version` 相同。npx 可能一直用缓存里的旧版本，显示的不是最新版时，在包名后加 `@latest` 运行一次，例如 `npx -y @a-tether/server@latest`。用 `pi install` 安装的插件，运行 `pi update npm:@a-tether/pi` 更新。
+DeepSeek Harness 插件的版本在 DSH 的「插件」页里，或者在 A 上运行 `npm view @a-tether/dsh version` 查看最新版本。`-v` 与 `--version` 相同。npx 可能一直用缓存里的旧版本，显示的不是最新版时，在包名后加 `@latest` 运行一次，例如 `npx -y @a-tether/server@latest`。用 `pi install` 安装的插件，运行 `pi update npm:@a-tether/pi` 更新。
 
 ## 故障排查
 
-先在 Pi 中运行 `/a-tether-status`，它会显示具体原因。
+先在 Pi 或 DeepSeek Harness 中运行 `/a-tether-status`，它会显示具体原因。DeepSeek Harness 里下表的提示出现在对话的错误信息、侧栏状态和 Models 页的 A-tether 卡片上，处理方法相同；要重新填令牌时用卡片（「更多 → 设置 → 模型」）或 `/a-tether-login`，不必运行 `login`。
 
 连接类错误的提示里带有 `connection error` 或 `connection lost` 字样，Pi 的自动重试会识别它们并按退避重发；其他错误不会自动重试。连接中途断开时插件先自己重连，重连期间不报错，只在状态栏显示。
 
@@ -179,6 +210,10 @@ npx -y @a-tether/pi --version       # A：显示插件版本和本机 Pi 的版�
 | 模型服务繁忙 | 上游过载或返回 5xx，稍后重试。 |
 | 额度、速率或计费限制 | 提示里写了是哪一个后端。在 C 的 Claude Code 或 Codex 里查看账户用量。需要使用超额额度时，把 `server.allowUsageCredits` 设为 `true`。 |
 | 超出上下文长度或请求超限 | 在 Pi 中压缩上下文，或减少图片和工具输出。单次请求上限 32 MiB。 |
+| DSH 装插件时报 `pnpm was not found` | DSH 用 pnpm 安装插件：`npm install -g pnpm`，再装一次。 |
+| DSH 拒绝加载插件，说版本不兼容 | 插件支持 DeepSeek Harness 0.2 系列（0.2.2-rc.5 起）。DSH 升到 0.3 以后要等插件发布新版本。 |
+| 模型说找不到要改的文件，或改到了别的目录 | DSH 在输入框上方选中的工作区里工作，不是启动 `dsh web` 的目录。先把项目加成工作区并选中它。 |
+| DSH 的模型选择器里没有 A-tether 的模型 | DSH 只列可用的模型：插件还没连上过 C。看 Models 页 A-tether 卡片上的原因，修好后模型会自动出现，不用重启 DSH。 |
 | C 日志出现 `stale-catalog` | 刷新模型目录时登录检查超时或失败，服务继续使用上次的目录，10 秒后重试。频繁出现时检查 C 的负载和 CLI。 |
 
 ### 大包被丢弃
@@ -219,6 +254,8 @@ netsh interface ipv4 set subinterface "<网卡名>" mtu=1280 store=persistent
 - Codex 后端依赖 Codex app-server 的几个实验接口，在 Codex 0.162.1 上验证过（见 [Codex 后端设计](docs/dev/codex-backend.md)）。Codex 升级后如果这些接口变了，请求会报错，C 不会因此执行任何东西。Pi 传来的最大输出长度对 Codex 不生效。
 - 0.1.1 已在两台电脑之间按本文步骤完成端到端验证（初始化、login、真实对话）。断线、丢包、大包被丢弃等弱网情况用本机的故障代理验证（见 [开发说明](docs/dev/development.md)），没有在真实的跨网链路上逐项验证。Windows 不在支持范围内。
 - 停止服务请用 `q`、Ctrl+C 或 SIGTERM，服务会清理正在运行的模型进程和临时文件。
+- DeepSeek Harness 插件在 DSH 0.2.2-rc.5 的 Web 版上验证过。DSH 桌面版的插件由桌面版自己管理，没有验证，侧栏状态和 Models 页的表单在那里可能不显示，模型本身不受影响。DSH 还处于开发者预览阶段，0.2 系列内的小版本如果改了插件接口，请求会报错，但不会损坏数据。
+- DeepSeek Harness 里，max-tokens 截断的回复、被中断的回复、换过模型的历史，下一轮会以纯文本和工具调用的形式交给 C。C 会用完整历史重建进程，这一轮慢一些，结果不受影响。DSH 的停止词（stop）和采样温度对 A-tether 不生效。
 
 ## 开发
 

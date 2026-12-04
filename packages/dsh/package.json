@@ -1,0 +1,49 @@
+{
+  "name": "@a-tether/dsh",
+  "version": "0.5.0",
+  "description": "DeepSeek Harness plugin that uses a remote Claude Code or Codex through an A-tether SSH tunnel.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis-plugin"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SandyKidYao/a-tether.git",
+    "directory": "packages/dsh"
+  },
+  "main": "dist/frontends/dsh/index.js",
+  "exports": {
+    ".": "./dist/frontends/dsh/index.js",
+    "./client": "./dist/frontends/dsh/client.js",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

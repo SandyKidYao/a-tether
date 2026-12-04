@@ -1,4 +1,4 @@
-// Compiles src once, then assembles the two publishable packages.
+// Compiles src once, then assembles the three publishable packages.
 import {execFileSync} from "node:child_process";
 import {chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {dirname, join} from "node:path";
@@ -13,6 +13,7 @@ const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).ver
 const packages = {
   server: {files: ["server.js", "server", "backends", "shared"], extra: [], bins: ["server.js"]},
   pi: {files: ["frontends/pi", "client", "shared"], extra: [], bins: ["frontends/pi/cli.js"]},
+  dsh: {files: ["frontends/dsh", "client", "shared"], extra: [], bins: []},
 };
 for (const [name, spec] of Object.entries(packages)) {
   const dir = join(root, "packages", name);
@@ -26,5 +27,11 @@ for (const [name, spec] of Object.entries(packages)) {
   manifest.version = version;
   writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
+// DSH loads the browser half as a classic script that registers itself. tsc closes a
+// file without imports with `export {};`, which such a script cannot contain.
+const client = join(root, "packages/dsh/dist/frontends/dsh/client.js");
+const script = readFileSync(client, "utf8").replace(/\nexport \{\};\s*$/, "\n");
+if (!script.startsWith("window.__ModuleLoader__.load(") || /^\s*(import|export)\b/m.test(script)) throw new Error("packages/dsh/dist/frontends/dsh/client.js is not a DSH client script");
+writeFileSync(client, script);
 rmSync(build, {recursive: true, force: true});
-console.log("built packages/server (@a-tether/server) and packages/pi (@a-tether/pi) at", version);
+console.log("built packages/server (@a-tether/server), packages/pi (@a-tether/pi) and packages/dsh (@a-tether/dsh) at", version);

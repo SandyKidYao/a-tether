@@ -18,6 +18,12 @@ C 启动官方 Codex CLI 的 `codex app-server`（stdio 上的 JSON-RPC），设
 
 C 同时挂 Claude Code 和 Codex。模型列表按后端依次列出，每个后端的推荐模型排在它那一组的第一个：Claude Code 当前默认对应的具体模型，Codex 的默认模型。没有 `default` 别名。没装或没登录的后端不列模型。一个请求交给列出它的模型的后端；这个模型的后端此后变得不可用时，返回那个后端的 `login` 或 `unavailable`。`server.maxSessions` 是两个后端的进程合计上限，满了淘汰两边里最久没用的空闲进程。
 
+## A 端
+
+A 端有两个：Pi 插件（`@a-tether/pi`）和 DeepSeek Harness 插件（`@a-tether/dsh`）。两者讲同一个协议，回合传输是同一份代码（`src/client/turn.ts`），C 不区分它们。
+
+DeepSeek Harness 插件把 DSH 的请求翻译成 Pi 的消息：`system` 和开头的 system 消息合成第一条 Pi system 消息，带上当前的全部工具；历史中途的 system 消息转成一条 user 消息，正文用 `<system-reminder>` 包起来，避免改变系统提示、导致进程重建；工具结果带上它所回答的调用的工具名；所有时间戳为 0，同一段历史每次翻译成同样的 JSON。C 的事件翻译成 DSH 的流式块，索引与 Pi 的 `contentIndex` 相同。C 的最终消息去掉正文后作为「骨架」，存进 DSH 的 replay 信封：正文字段原位换成占位值，签名、回复 ID、用量、时间戳和键的顺序都保留。下一轮把 DSH 保存的正文填回去，得到与 C 生成时逐字节相同的消息，所以 C 能按摘要认出它，进程也能接着用。信封与 DSH 保存的块对不上时，比如 max-tokens 截断、中断、换过模型，这条回复按纯文本和工具调用发送。C 的错误码映射到 DSH 的失败码：`context` 对应 `CONTEXT_WINDOW_EXCEEDED`，DSH 会压缩后重试；连接类错误对应 `TRANSPORT`，DSH 会重试。DSH 的 `stop`、`temperature`、`sessionId`、`purpose` 不发给 C。
+
 ## 传输
 
 v0.1 默认两端只使用回环地址，通过端口转发（推荐 SSH 本地端口转发）连接；C 可以用 `server.host` 改为监听局域网地址，此时令牌以明文 HTTP 传输。所有端点校验 A-tether 自身的 Bearer 令牌。模型 CLI 的登录状态仅在 C 检查。A 将上下文中的代码、命令输出及工具结果发送给 C，随后由 Claude Code 或 Codex 发送至模型服务。

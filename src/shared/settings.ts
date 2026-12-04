@@ -32,6 +32,17 @@ export function isLoopback(host: string) {
   return isIPv6(h) && (/^(0{1,4}:){7}0{0,3}1$/.test(h) || h === "::1" || /^::ffff:127\./.test(h));
 }
 
+const urlRule = "必须形如 http://127.0.0.1:7310（不带路径和账号密码）";
+// The origin client.url names, or undefined when it is not a plain http origin.
+export function clientOrigin(url: string) {
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol === "http:" && parsed.hostname && !parsed.username && !parsed.password &&
+        parsed.pathname === "/" && !parsed.search && !parsed.hash) return parsed.origin;
+  } catch {}
+  return undefined;
+}
+
 function readRaw(file: string): Json | undefined {
   let text: string;
   try { text = readFileSync(file, "utf8"); }
@@ -78,13 +89,7 @@ export function loadSettings(file = settingsPath()): Settings {
   if (typeof exitGrace !== "number" || !Number.isInteger(exitGrace) || exitGrace < 0 || exitGrace > 3600) fail("server.exitGrace", "必须是 0–3600 的整数（秒）");
   // Without client.url, Pi on the same machine follows server.port.
   const url = text(client, "client.url") ?? "http://127.0.0.1:" + port;
-  let origin = "";
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === "http:" && parsed.hostname && !parsed.username && !parsed.password &&
-        parsed.pathname === "/" && !parsed.search && !parsed.hash) origin = parsed.origin;
-  } catch {}
-  if (!origin) fail("client.url", "必须形如 http://127.0.0.1:7310（不带路径和账号密码）");
+  const origin = clientOrigin(url) ?? fail("client.url", urlRule);
   return {
     token: raw.token as string | undefined,
     server: {host: text(server, "server.host") ?? "127.0.0.1", port: port as number,
@@ -95,11 +100,18 @@ export function loadSettings(file = settingsPath()): Settings {
   };
 }
 
-// Replaces only the token and keeps every other field. Writes a private temp
-// file and renames it, so an interrupted write never leaves half a file.
-export function saveToken(token: string, file = settingsPath()) {
-  if (!validToken(token)) throw new SettingsError("令牌必须是至少 32 个字符的字符串，只含字母、数字和符号，不含空白。请完整复制 C 端打印的令牌。");
-  const data = {...readRaw(file), token};
+// Replaces only the token and keeps every other field.
+export const saveToken = (token: string, file = settingsPath()) => saveClient({token}, file);
+
+// Replaces the token, client.url or both, and keeps every other field. Writes a private
+// temp file and renames it, so an interrupted write never leaves half a file.
+export function saveClient(change: {token?: string; url?: string}, file = settingsPath()) {
+  if (change.token !== undefined && !validToken(change.token)) throw new SettingsError("令牌必须是至少 32 个字符的字符串，只含字母、数字和符号，不含空白。请完整复制 C 端打印的令牌。");
+  const origin = change.url === undefined ? undefined : clientOrigin(change.url);
+  if (change.url !== undefined && !origin) throw new SettingsError("C 的地址" + urlRule + "。");
+  const data = readRaw(file) ?? {};
+  if (change.token !== undefined) data.token = change.token;
+  if (origin !== undefined) data.client = {...(isObject(data.client) ? data.client : {}), url: origin};
   mkdirSync(dirname(file), {recursive: true, mode: 0o700});
   chmodSync(dirname(file), 0o700); // mode above only applies when the directory is new
   const temp = `${file}.${process.pid}.tmp`;
