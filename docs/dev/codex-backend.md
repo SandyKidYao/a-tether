@@ -33,6 +33,7 @@
 | 16 | ephemeral 线程不写会话文件，但 Codex 在 `CODEX_HOME`（或 `CODEX_SQLITE_HOME`）下建 state、logs 等 sqlite 库。真实模型的几轮把宿主工具的返回内容以 INFO 级别写进了 `logs_2.sqlite`；假服务下这个库是空的 | 真实、假服务 |
 | 17 | `codex login status`：已登录打印 `Logged in using ChatGPT`、退出码 0；未登录打印 `Not logged in`、退出码 1 | 实测 |
 | 18 | `account/rateLimits/updated` 带 `primary` / `secondary` 窗口（`usedPercent`）和 `credits`（`hasCredits`、`unlimited`、`balance`） | 协议定义 |
+| 19 | `account/rateLimits/read`（0.162.1）返回 `ordinaryUsageAllowed`、`rateLimits`（`primary` / `secondary` 的 `usedPercent`、`windowDurationMins`、`resetsAt` 秒级时间戳，`credits`、`rateLimitReachedType`）和按 `limitId` 分组的 `rateLimitsByLimitId`；带 `model_catalog_json` 启动时一秒左右答完 | 真实 |
 
 和 Pi 有关（pi-coding-agent 1.5.2）：Pi 启动时只用上次存下的模型列表解析 `--model`，不联网刷新插件的动态模型；插件工厂可以是 async。所以插件在加载时先向 C 取一次模型列表（最多等 3 秒）作为静态模型。
 

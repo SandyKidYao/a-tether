@@ -17,7 +17,7 @@
 | `packages/` | 三个 npm 包的清单和说明：`server` 发布为 `@a-tether/server`（C 端，命令 `a-tether-server`），`pi` 发布为 `@a-tether/pi`（A 端，命令 `a-tether-pi`），`dsh` 发布为 `@a-tether/dsh`（DeepSeek Harness 插件，带 `cordis.patch.yml`）。`dist/` 由构建生成。 |
 | `scripts/build.mjs` | 用 `tsconfig.build.json` 把 `src` 编译成 JS，并组装三个包。 |
 
-新后端实现 [Backend 接口](../../src/backends/backend.ts)，加进 [C 端入口](../../src/server.ts) 里 `combine([...])` 的列表；排在前面的后端，它的推荐模型就是 C 的推荐模型。模型要带上后端名（`backend`），进程要在 `pool.ts` 登记，才能和其他后端共用 `server.maxSessions`。`processes`、`watch`、`kill` 和 `stream` 的 `lease` 回调可选，实现了监控界面才能显示进程。新前端用 `src/client/turn.ts` 的 `runTurn` 跑回合，只负责把自己的消息翻译成 Pi 的消息、把 C 的事件翻译成自己的流，参照 `src/frontends/dsh/translate.ts`。协议沿用 Pi 的消息结构。C 按消息 JSON 的摘要认出自己的回复，所以前端要能把 C 的回复原样还回去：DSH 插件把回复的骨架存在 DSH 的 replay 信封里。协议细节见 [协议说明](../protocol-v0.1.md)。
+新后端实现 [Backend 接口](../../src/backends/backend.ts)，加进 [C 端入口](../../src/server.ts) 里 `combine([...])` 的列表；排在前面的后端，它的推荐模型就是 C 的推荐模型。模型要带上后端名（`backend`），进程要在 `pool.ts` 登记，才能和其他后端共用 `server.maxSessions`。后端知道自己的额度用完时实现可选的 `limit`，用 `limits.ts` 的 `Limits` 记下全账户或某个模型的限额，`/v1/models` 回答时现取，不进 60 秒的目录缓存；Claude Code 从每次请求的 `rate_limit_event` 得知，Codex 从请求中的 `account/rateLimits/updated`、`usageLimitExceeded` 错误，以及列模型时后台的 `account/rateLimits/read`（最多每 5 分钟一次；请求报告用完而恢复时间未知时，半分钟后再查一次；查询期间请求报告的状态较新，查询结果不覆盖它）。Codex 的推送是稀疏的，没写的窗口表示不变，只认主额度桶（`limitId` 为 `codex` 或空）；一次模型调用成功就说明额度没用完。`processes`、`watch`、`kill` 和 `stream` 的 `lease` 回调可选，实现了监控界面才能显示进程。新前端用 `src/client/turn.ts` 的 `runTurn` 跑回合，只负责把自己的消息翻译成 Pi 的消息、把 C 的事件翻译成自己的流，参照 `src/frontends/dsh/translate.ts`。协议沿用 Pi 的消息结构。C 按消息 JSON 的摘要认出自己的回复，所以前端要能把 C 的回复原样还回去：DSH 插件把回复的骨架存在 DSH 的 replay 信封里。协议细节见 [协议说明](../protocol-v0.1.md)。
 
 **配置**　两端只读 `~/.a-tether/settings.json`，不读任何 A-tether 自己的环境变量（Codex 后端照 Codex 的规矩读 `CODEX_HOME`，用来找到用户的 Codex 登录）。配置在用到时读取（C 每次调用模型 CLI、A 每次请求），所以 `login` 后不必重启 Pi。新增配置项时在 `settings.ts` 里加字段和校验，并同步 README 的「配置文件」一节。
 
@@ -40,7 +40,7 @@ fnm exec --using=24 npm run test:live-dsh -- --shots /tmp/dsh-shots  # DeepSeek 
 
 离线测试把 `HOME` 指向临时目录并在里面写 settings.json 来注入配置（见 `tests/helpers.ts`），不会碰你自己的 `~/.a-tether`。新测试请沿用这个写法。Codex 的测试另把 `CODEX_HOME` 指向临时目录里的假 `~/.codex`（放一个空的 auth.json），不会碰你自己的 Codex 登录。
 
-Codex 后端用 `tests/fixtures/codex.mjs` 这个假的 app-server 测试：它按用户消息里的指令行事（`TOOLS a,b` 一次调用几个工具、`DRIP n`、`HANG`、`FAIL <codexErrorInfo>`、`CODE` 输出代码模式、`CREDITS` 报额外额度），并把收到的参数、环境变量、临时 `CODEX_HOME` 里的文件、注入的历史写进 `$TEST_LOG`。`tests/codex.test.ts` 测后端本身（隔离、模型发现、工具循环、重建、取消、错误与额度），`tests/combined.test.ts` 测两个后端挂在同一个 C 上（模型排序、分发、错误里的后端名、合计的进程上限、监控界面）。
+Codex 后端用 `tests/fixtures/codex.mjs` 这个假的 app-server 测试：它按用户消息里的指令行事（`TOOLS a,b` 一次调用几个工具、`DRIP n`、`HANG`、`FAIL <codexErrorInfo>`、`CODE` 输出代码模式、`CREDITS` 报额外额度、`LIMITS <json>` 推送一份限额快照；设了 `TEST_CODEX_LIMITS` 时按它回答 `account/rateLimits/read`，否则像旧版 Codex 一样不认识这个方法），并把收到的参数、环境变量、临时 `CODEX_HOME` 里的文件、注入的历史写进 `$TEST_LOG`。`tests/codex.test.ts` 测后端本身（隔离、模型发现、工具循环、重建、取消、错误与额度），`tests/combined.test.ts` 测两个后端挂在同一个 C 上（模型排序、分发、错误里的后端名、合计的进程上限、监控界面）。
 
 DeepSeek Harness 插件有三组离线测试。`tests/dsh-translate.test.ts` 测纯翻译：C 的回复经过 DSH 真实的 `BlockAssembler` 和 JSON 持久化后，能逐字节还原；信封对不上时降级；system 合成与中途 system；工具结果、图片、错误码；`GenerateOptions` 每个字段都有处置，DSH 新增字段时这条测试会失败。`tests/dsh.test.ts` 用一个最小的 DSH 宿主驱动插件，接进程内的完整 C，测模型列表与状态、工具循环只用一个进程且只传新增、标题与压缩请求、取消、错误码、登录命令与路由、退出时的「再见」。`tests/resilience.test.ts` 里有一条 DSH 的断线续传。开发依赖 `@deepseek-ai/dsh-llm` 和 `@deepseek-ai/schemastery` 只用于类型检查和测试，发布的包把它们列为 peer 依赖，运行时用 DSH 自己的那份。
 
@@ -50,4 +50,4 @@ DeepSeek Harness 插件有三组离线测试。`tests/dsh-translate.test.ts` 测
 
 0.1.0 的开发验收在同一台 Mac 上用独立进程和目录模拟 A、C，使用 OpenSSH 客户端及服务端、真实 Pi 和真实 Claude 账户，三种工具调用及最终回复均通过。断开正在执行请求的 SSH 隧道后，Pi 显示连接中断，对应的 Claude 进程退出。离线测试另覆盖取消、临时文件清理、日志脱敏和配置文件的各种情况，监控界面（`tests/console.test.ts`：真实请求下记录的 A 端、进程与请求，从界面结束进程和取消请求，多种终端尺寸下每行不超宽，界面上不出现对话内容和令牌），以及 A 对一个按脚本行事的 C 的反应：模型长时间无输出时请求不中断、连接断开或静默后从断点续传、一直连不上时在时限内放弃并引用最后一次心跳、只上传新增的上下文、收到 `resync` 后改发全量、两端版本不一致或对方不是 A-tether 时的报错（`tests/heartbeat.test.ts`）。
 
-弱网行为用 `tests/resilience.test.ts` 验证：进程内启动完整的 C，A 端用真实的 Pi 流函数，中间经过 `tests/chaos.ts` 的故障代理。代理能切断全部连接、拒绝新连接、扣住字节不转发（模拟丢包）、让连接在传过一定字节后停顿（模拟大包被丢弃）。测试用的假 Claude 认识 `DRIP n`，每 100 毫秒输出一段，便于在回复中途制造故障。新增弱网相关的行为时沿用这套写法。
+弱网行为用 `tests/resilience.test.ts` 验证：进程内启动完整的 C，A 端用真实的 Pi 流函数，中间经过 `tests/chaos.ts` 的故障代理。代理能切断全部连接、拒绝新连接、扣住字节不转发（模拟丢包）、让连接在传过一定字节后停顿（模拟大包被丢弃）。测试用的假 Claude 认识 `DRIP n`（另有 `LIMIT rejected|opus|allowed|overage` 先报一条 `rate_limit_event`，额度测试用），每 100 毫秒输出一段，便于在回复中途制造故障。新增弱网相关的行为时沿用这套写法。

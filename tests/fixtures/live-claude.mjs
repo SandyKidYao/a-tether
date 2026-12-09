@@ -2,7 +2,8 @@
 // Offline stand-in for a long-lived `claude -p` with an "sdk" MCP server. It lists the
 // tools through the host, then answers each user message: "CALL" makes one tool call
 // and waits for the host's result, "SLOW" never finishes, "DRIP n" streams n deltas over
-// n/10 seconds, anything else gets a reply.
+// n/10 seconds, "LIMIT kind" reports a usage limit first (see limits below), anything
+// else gets a reply.
 // Everything it receives is appended to $TEST_LOG.
 import {appendFileSync} from "node:fs";
 import {createInterface} from "node:readline";
@@ -54,6 +55,15 @@ function reply(blocks, stop) {
   out({type: "stream_event", event: {type: "message_stop"}});
 }
 
+// The rate_limit_event Claude Code sends with each request. resetsAt is 2100-01-01.
+const resetsAt = 4102444800;
+const limits = {
+  rejected: {status: "rejected", rateLimitType: "five_hour", resetsAt, isUsingOverage: false},
+  opus: {status: "rejected", rateLimitType: "seven_day_opus", resetsAt, isUsingOverage: false},
+  allowed: {status: "allowed", rateLimitType: "five_hour", resetsAt, isUsingOverage: false},
+  overage: {status: "allowed", rateLimitType: "five_hour", resetsAt, isUsingOverage: true},
+};
+
 await listTools();
 for (;;) {
   const frame = await read();
@@ -69,6 +79,16 @@ for (;;) {
   if (text.includes("SLOW")) {
     out({type: "stream_event", event: {type: "message_start", message: {id: "slow"}}});
     continue;
+  }
+  const limit = /LIMIT (\w+)/.exec(text);
+  if (limit) {
+    out({type: "rate_limit_event", rate_limit_info: limits[limit[1]]});
+    if (limits[limit[1]].status === "rejected") {
+      // As Claude Code answers a request it may not make.
+      out({type: "assistant", error: "rate_limit", message: {id: "limit", content: [{type: "text", text: "You've hit your limit"}]}});
+      out({type: "result", subtype: "success", is_error: true, result: "You've hit your limit"});
+      continue;
+    }
   }
   const drip = /DRIP (\d+)/.exec(text);
   if (drip) {

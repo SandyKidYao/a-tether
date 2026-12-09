@@ -6,9 +6,10 @@ import {existsSync} from "node:fs";
 import {homedir, tmpdir} from "node:os";
 import {join} from "node:path";
 import {getBuiltinModels} from "@earendil-works/pi-ai/providers/all";
-import {api, defaultUrl, providerId} from "../../shared/protocol.ts";
+import {api, defaultUrl, providerId, type ModelLimit} from "../../shared/protocol.ts";
 import {loadSettings} from "../../shared/settings.ts";
 import type {BackendHealth, BackendModel} from "../backend.ts";
+import {Limits} from "../limits.ts";
 import {spawnGroup, type Spawned} from "../spawn.ts";
 
 export const backendName = "Codex";
@@ -180,6 +181,33 @@ export async function getCodexStatus(signal?: AbortSignal): Promise<BackendHealt
     await proc.closed.catch(() => {});
     proc.lines.close();
   }
+}
+
+// Codex's usage limits. They cover the account: Codex reports no per-model limit here.
+export const codexLimits = new Limits();
+// The limit a Codex rate-limit snapshot shows: {} when there is none, undefined when the
+// snapshot cannot tell. The plan is used up when a window is full or Codex says ordinary
+// use is not allowed; then paid credits decide, if C may use them (server.allowUsageCredits).
+// Unlimited credits are not billed. Updates are sparse: a window left out (null) is
+// unchanged, so only a snapshot with both windows, or a read, can say nothing is full.
+export function codexLimit(snapshot: any, allowUsageCredits: boolean, ordinaryUsageAllowed?: unknown): {limit?: ModelLimit} | undefined {
+  const windows = [snapshot?.primary, snapshot?.secondary].filter((w: any) => typeof w?.usedPercent === "number");
+  const full = windows.filter((w: any) => w.usedPercent >= 100);
+  if (!full.length && ordinaryUsageAllowed !== false) return ordinaryUsageAllowed === true || windows.length === 2 ? {} : undefined;
+  const credits = snapshot?.credits;
+  if (credits?.unlimited || credits?.hasCredits && allowUsageCredits) return {};
+  const resets = (full.length ? full : windows).map((w: any) => w.resetsAt).filter((t: unknown) => typeof t === "number");
+  return {limit: {reason: credits?.hasCredits ? "credits" : "quota", ...(resets.length ? {until: Math.max(...resets) * 1000} : {})}};
+}
+
+// The account's limits, read with a short-lived Codex that starts from the discovered
+// catalog: about a second. undefined when Codex does not say.
+export async function readCodexLimits(catalog: string) {
+  const codex = await CodexProcess.start(catalog);
+  try {
+    const read = await codex.request("account/rateLimits/read", {excludeResetCreditDetails: true}, 20_000);
+    return codexLimit(read?.rateLimits, loadSettings().server.allowUsageCredits, read?.ordinaryUsageAllowed);
+  } finally { await codex.stop(); }
 }
 
 // What turns need to know about a model beyond its public entry.

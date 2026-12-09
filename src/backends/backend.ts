@@ -1,5 +1,5 @@
 import type { AssistantMessageEventStream, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
-import type { Code } from "../shared/protocol.ts";
+import type { Code, ModelLimit } from "../shared/protocol.ts";
 
 // route is a backend-local model identifier and backend the name of the backend that
 // serves the model. Only the public model crosses the wire.
@@ -52,6 +52,8 @@ export interface Backend {
   // Why a model this C listed before cannot be served now (its backend is gone or logged
   // out), for a backend that combines others. undefined when the ID is simply unknown.
   unavailable?(id: string): {code: Code; backend: string} | undefined;
+  // The usage limit the model is under now, as the CLI last reported it (./limits.ts).
+  limit?(model: BackendModel): ModelLimit | undefined;
   // Why a logged-in backend lists no models right now, one line per backend, for the C log.
   warnings?(): string[];
   // Process counts reported by /v1/health; they carry no conversation data.

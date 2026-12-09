@@ -58,6 +58,7 @@ export function combine(backends: Backend[]): Backend {
       if (!owner || !state || state.loggedIn) return undefined;
       return {code: state.available ? "login" : "unavailable", backend: owner.name};
     },
+    limit: model => ownerOf(model).limit?.(model),
     stream: (model, context, options, hooks) => ownerOf(model).stream(model, context, options, hooks),
     errorCode: (detail, model) => (model ? ownerOf(model) : backends[0]).errorCode(detail, model),
     stats: () => backends.reduce((sum, b) => {

@@ -76,8 +76,9 @@ test("each Codex process gets an empty home that links the user's credentials an
   const {models, userHome, of} = await setupCodex(t);
   const m = await turn(models[0], [read], [user("hello")]);
   assert.equal(m.stopReason, "stop", m.errorMessage);
+  // One for discovery, one reading the usage limits in the background, one for the turn.
+  await until(async () => (await of("start")).length === 3);
   const starts = await of("start");
-  assert.equal(starts.length, 2, "one for discovery, one for the turn");
   for (const start of starts) {
     assert.deepEqual(start.files, ["auth.json"], "no config.toml, AGENTS.md, skills or hooks");
     assert.equal(start.authLink, join(userHome, "auth.json"));

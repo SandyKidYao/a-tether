@@ -1,10 +1,10 @@
 import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import type {Code} from "../../shared/protocol.ts";
+import type {Code, ModelLimit} from "../../shared/protocol.ts";
 import {cliCode, type Backend} from "../backend.ts";
 import {codexPool, codexProcesses, codexStats, killCodex, retireCodex, shutdownCodex, watchCodex} from "./live.ts";
-import {backendName, discoverCodexModels, getCodexStatus, type Discovery} from "./process.ts";
+import {backendName, codexLimits, discoverCodexModels, getCodexStatus, readCodexLimits, type Discovery} from "./process.ts";
 import {streamCodex} from "./turn.ts";
 
 // Codex's error kinds (codexErrorInfo) first, then the phrases both CLIs share.
@@ -46,10 +46,32 @@ async function discovery(signal?: AbortSignal) {
   });
 }
 
+// The limits are also read when C lists the models, in the background so the list does
+// not wait: at most every five minutes, and once after half a minute for a limit whose
+// reset time is unknown. A failed read keeps what C knew.
+let probedAt = 0;
+let probing: Promise<void> | undefined;
+let quickFor: ModelLimit | undefined;
+function probeLimits(catalog: string) {
+  const known = codexLimits.of(backendName); // Codex's limits cover the account, not a model
+  const quick = known !== undefined && known.until === undefined && known !== quickFor;
+  if (probing || Date.now() - probedAt < (quick ? 30_000 : 5 * 60_000)) return;
+  probedAt = Date.now();
+  if (quick) quickFor = known;
+  // A request that reported while the read ran has the newer word.
+  probing = readCodexLimits(catalog).then(seen => { if (seen && codexLimits.of(backendName) === known) codexLimits.set(seen.limit); }, () => {})
+    .finally(() => { probing = undefined; });
+}
+
 export const codex: Backend = {
   name: backendName,
   status: signal => getCodexStatus(signal),
-  models: async signal => (await discovery(signal)).models,
+  models: async signal => {
+    const {models, catalog} = await discovery(signal);
+    probeLimits(catalog);
+    return models;
+  },
+  limit: model => codexLimits.of(model.route),
   stream: (model, context, options, hooks) => streamCodex(model, context, options, model.route, () => {
     if (!discovered) throw new Error("Codex models were not discovered");
     return discovered.value;
@@ -62,6 +84,10 @@ export const codex: Backend = {
   retire: retireCodex,
   close: async () => {
     await shutdownCodex();
+    await probing;
+    probedAt = 0;
+    quickFor = undefined;
+    codexLimits.clear();
     if (directory) await rm(await directory, {recursive: true, force: true});
     directory = undefined;
     discovered = undefined;

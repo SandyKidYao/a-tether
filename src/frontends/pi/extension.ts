@@ -1,6 +1,6 @@
 import { createProvider, createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent, type StreamFunction, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { api, defaultUrl, generationOptions, messages, providerId } from "../../shared/protocol.ts";
+import { api, defaultUrl, generationOptions, limitText, messages, providerId } from "../../shared/protocol.ts";
 import { request } from "../../client/http.ts";
 import { link } from "../../client/link.ts";
 import { diagnose } from "../../client/doctor.ts";
@@ -63,14 +63,22 @@ export const remoteStream: StreamFunction<string, SimpleStreamOptions> = (model,
   return stream;
 };
 
+// C's models as Pi lists them. A model whose usage limit is reached on C says so after
+// its name, as Pi's /model shows the name.
+export async function listModels(options: Parameters<typeof request>[1]) {
+  const models = await (await request("/v1/models", options)).json();
+  if (!Array.isArray(models)) return [];
+  return models.filter(m => m && typeof m === "object").map(({limit, ...model}) => {
+    const text = limitText(limit);
+    return text ? {...model, name: `${model.name ?? model.id}（${text}）`} : model;
+  });
+}
+
 // Pi resolves --model from the models it already knows and refreshes them over the
 // network only later, so the models C has now are registered up front. Without an
 // answer from C within a few seconds, Pi's stored list and /model fill in.
 async function currentModels(timeout = 3000) {
-  try {
-    const models = await (await request("/v1/models", {timeout})).json();
-    return Array.isArray(models) ? models : [];
-  } catch { return []; }
+  try { return await listModels({timeout}); } catch { return []; }
 }
 
 export default async function extension(pi: ExtensionAPI) {
@@ -85,7 +93,7 @@ export default async function extension(pi: ExtensionAPI) {
       async resolve() { return {auth:{apiKey:"a-tether"}, source:displayPath}; },
     }},
     models,
-    async fetchModels({signal}) { return (await request("/v1/models", {signal, timeout: 60_000})).json(); },
+    fetchModels: ({signal}) => listModels({signal, timeout: 60_000}),
     api: {stream: remoteStream, streamSimple: remoteStream},
   }));
   // The link's state stays in Pi's footer: connected with its delay, unstable,

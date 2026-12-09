@@ -5,7 +5,7 @@ import test, {type TestContext} from "node:test";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {createServer} from "node:net";
-import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -15,15 +15,17 @@ import type {Backend, BackendModel, Health} from "../src/backends/backend.ts";
 import {claudeCode} from "../src/backends/claude-code/index.ts";
 import {codex} from "../src/backends/codex/index.ts";
 import {combine} from "../src/backends/combined.ts";
-import {remoteStream} from "../src/frontends/pi/extension.ts";
+import {listModels, remoteStream} from "../src/frontends/pi/extension.ts";
 import {recommendedModel} from "../src/frontends/pi/cli.ts";
 import {diagnose} from "../src/client/doctor.ts";
 import {runServer} from "../src/server/http.ts";
 import type {Monitor} from "../src/server/monitor.ts";
 import {newUi, render, snapshot} from "../src/server/tui.ts";
 import {width} from "../src/server/text.ts";
-import {errorMessage, header, protocol} from "../src/shared/protocol.ts";
+import {errorMessage, header, limitText, protocol} from "../src/shared/protocol.ts";
 import {useHome, writeSettings} from "./helpers.ts";
+
+const readSettings = async (home: string) => JSON.parse(await readFile(join(home, ".a-tether", "settings.json"), "utf8"));
 
 const claudeFixture = fileURLToPath(new URL("./fixtures/console-claude.mjs", import.meta.url));
 const codexFixture = fileURLToPath(new URL("./fixtures/codex.mjs", import.meta.url));
@@ -50,9 +52,10 @@ async function startC(t: TestContext, server: Record<string, unknown> = {}, env:
   const userHome = join(dir, ".codex");
   await mkdir(userHome);
   await writeFile(join(userHome, "auth.json"), "{}");
-  const saved = Object.fromEntries(["TEST_LOG", "CODEX_HOME", "TEST_CODEX_LOGIN"].map(k => [k, process.env[k]]));
+  const saved = Object.fromEntries(["TEST_LOG", "CODEX_HOME", "TEST_CODEX_LOGIN", "TEST_CODEX_LIMITS"].map(k => [k, process.env[k]]));
   Object.assign(process.env, {TEST_LOG: join(dir, "log.jsonl"), CODEX_HOME: userHome}, env);
   if (!env.TEST_CODEX_LOGIN) delete process.env.TEST_CODEX_LOGIN;
+  if (!env.TEST_CODEX_LIMITS) delete process.env.TEST_CODEX_LIMITS;
   useHome(t, dir);
   await writeSettings(dir, {token, server: {port, claude: claudeFixture, codex: codexFixture, ...server}});
   t.mock.method(console, "log", () => {});
@@ -72,7 +75,7 @@ async function startC(t: TestContext, server: Record<string, unknown> = {}, env:
   await started;
   const headers = {authorization: "Bearer " + token, [header.protocol]: protocol};
   const get = async (path: string) => (await fetch("http://127.0.0.1:" + port + path, {headers})).json();
-  return {monitor, token, get};
+  return {monitor, token, get, dir};
 }
 async function turn(model: Model<string>, messages: Message[]) {
   const stream = remoteStream(model, normalizeContext({systemPrompt: "Be brief.", messages}), {});
@@ -138,6 +141,75 @@ test("without a Codex login C serves Claude alone and says why on its console", 
   const screen = plain(render(view, newUi(), 150, 45).join("\n"));
   assert.match(screen, /Codex ● 未登录/);
   assert.match(screen, /Codex 尚未登录或登录已失效。在这台电脑上运行 codex login，它的模型暂时不可用。/);
+});
+
+// Each model's limit as C lists it, by ID.
+const limitsOf = (models: (Model<string> & {limit?: unknown})[]) => Object.fromEntries(models.map(m => [m.id, m.limit]));
+async function eventually(check: () => Promise<boolean>) {
+  for (let i = 0; i < 300; i++) { if (await check()) return; await delay(20); }
+  assert.fail("Timed out waiting for condition");
+}
+const resetsAt = 4102444800000; // what both fixtures report: 2100-01-01
+
+test("S1 S3 S4 S9 B1 a usage limit Claude Code reports marks its models on C's list until a later request is allowed", {timeout: 60000}, async t => {
+  // No TEST_CODEX_LIMITS: this Codex cannot be asked for its limits, which changes nothing (B1).
+  const {get, dir} = await startC(t);
+  const models: Model<string>[] = await get("/v1/models");
+  const [claude, gpt] = models;
+  assert.deepEqual(limitsOf(models), {"claude-opus-5-5": undefined, "gpt-test-1": undefined, "gpt-test-2": undefined});
+
+  const refused = await turn(claude, [user("LIMIT rejected")]);
+  assert.equal(refused.errorMessage, errorMessage("quota", "Claude Code"), "the request still fails as before");
+  const limited = await get("/v1/models");
+  assert.deepEqual(limitsOf(limited), {"claude-opus-5-5": {reason: "quota", until: resetsAt}, "gpt-test-1": undefined, "gpt-test-2": undefined});
+
+  // S9: Pi shows it after the model's name, and gets no extra field.
+  const pi = await listModels({timeout: 5000});
+  assert.equal(pi[0].name, `Opus 5.5（${limitText({reason: "quota", until: resetsAt})}）`);
+  assert.ok(!("limit" in pi[0]));
+  assert.equal(pi[1].name, "GPT Test 1");
+
+  assert.match(texts(await turn(claude, [user("LIMIT allowed")]))[0] ?? "", /^reply /);
+  assert.equal(limitsOf(await get("/v1/models"))["claude-opus-5-5"], undefined, "lifted by the next allowed request");
+
+  const paid = await turn(claude, [user("LIMIT overage")]);
+  assert.match(paid.errorMessage ?? "", /额度/, "C still stops a request that would draw on paid usage");
+  assert.deepEqual(limitsOf(await get("/v1/models"))["claude-opus-5-5"], {reason: "credits", until: resetsAt});
+  await writeSettings(dir, {token: (await readSettings(dir)).token, server: {...(await readSettings(dir)).server, allowUsageCredits: true}});
+  assert.match(texts(await turn(claude, [user("LIMIT overage")]))[0] ?? "", /^reply /);
+  assert.equal(limitsOf(await get("/v1/models"))["claude-opus-5-5"], undefined, "allowed to use paid usage, it is not limited");
+  assert.equal(limitsOf(await get("/v1/models"))[gpt.id], undefined);
+});
+
+test("S5 S7 S8 Codex's limits come from a background read when C lists models, and from what its requests report", {timeout: 60000}, async t => {
+  const full = {ordinaryUsageAllowed: false, rateLimits: {limitId: "codex", primary: {usedPercent: 100, windowDurationMins: 300, resetsAt: resetsAt / 1000},
+    secondary: {usedPercent: 40, windowDurationMins: 10080, resetsAt: resetsAt / 1000 + 86400}, credits: {hasCredits: false, unlimited: false, balance: "0"}}};
+  const {get} = await startC(t, {}, {TEST_CODEX_LIMITS: JSON.stringify(full)});
+  assert.equal(limitsOf(await get("/v1/models"))["gpt-test-1"], undefined, "the list does not wait for the read");
+  await eventually(async () => limitsOf(await get("/v1/models"))["gpt-test-1"] !== undefined);
+  const listed = await get("/v1/models");
+  assert.deepEqual(limitsOf(listed), {"claude-opus-5-5": undefined, "gpt-test-1": {reason: "quota", until: resetsAt}, "gpt-test-2": {reason: "quota", until: resetsAt}});
+  const log = (await readFile(process.env.TEST_LOG!, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const reads = log.filter(e => e.event === "limits");
+  assert.equal(reads.length, 1, "read once, not with every listing");
+  assert.deepEqual(reads[0].params, {excludeResetCreditDetails: true});
+  const reader = log.find(e => e.event === "start" && e.pid === reads[0].pid);
+  assert.ok(reader.args.some((a: string) => a.startsWith("model_catalog_json")), "the read starts from the discovered catalog");
+
+  const gpt = listed.find((m: Model<string>) => m.id === "gpt-test-1");
+  const window = (usedPercent: number) => ({usedPercent, windowDurationMins: 300, resetsAt: resetsAt / 1000});
+  // S7: a request reports it; another bucket does not speak for the account.
+  await turn(gpt, [user("LIMITS " + JSON.stringify({limitId: "other", primary: window(5), secondary: window(5)}))]);
+  assert.equal(limitsOf(await get("/v1/models"))["gpt-test-1"], undefined, "a model call that went through lifts it");
+  const paid = {limitId: "codex", primary: window(100), secondary: null, credits: {hasCredits: true, unlimited: false, balance: "5"}};
+  const stopped = await turn(gpt, [user("LIMITS " + JSON.stringify(paid))]);
+  assert.match(stopped.errorMessage ?? "", /额度/, "C still stops a request that would draw on credits");
+  assert.deepEqual(limitsOf(await get("/v1/models"))["gpt-test-1"], {reason: "credits", until: resetsAt});
+  assert.deepEqual(texts(await turn(gpt, [user("LIMITS " + JSON.stringify({limitId: "other", primary: window(100), secondary: null}))])), ["limits"]);
+  assert.equal(limitsOf(await get("/v1/models"))["gpt-test-1"], undefined, "lifted by the call, not marked by the other bucket");
+
+  await turn(gpt, [user("FAIL usageLimitExceeded")]);
+  assert.deepEqual(limitsOf(await get("/v1/models"))["gpt-test-1"], {reason: "quota"}, "used up, reset time not yet known");
 });
 
 // Two stand-in backends for the parts of combine() a full C does not reach easily.

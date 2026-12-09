@@ -308,7 +308,13 @@ export async function runServer(backend: Backend, {token, host, port, console: u
         .map(b => ({name: b.name, available: b.available, loggedIn: b.loggedIn, diagnostic: b.diagnostic}));
       return json(req, res, 200, {available, loggedIn, diagnostic, backends: each, ...(backend.stats ? {sessions: backend.stats()} : {})});
     }
-    if (req.method === "GET" && path === "/v1/models") return json(req, res, 200, (await models(signal)).map(({route, backend, ...model}) => model));
+    if (req.method === "GET" && path === "/v1/models") {
+      // A limit is read as C answers, not kept with the cached catalog.
+      return json(req, res, 200, (await models(signal)).map(entry => {
+        const {route, backend: _, ...model} = entry, limit = backend.limit?.(entry);
+        return limit ? {...model, limit} : model;
+      }));
+    }
     const clock = timing();
     if (req.method === "POST" && path === "/v1/ping") {
       const body = await readJson(req, clock.timeout) as Ping | null;

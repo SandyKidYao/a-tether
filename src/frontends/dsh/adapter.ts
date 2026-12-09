@@ -2,7 +2,7 @@
 import { LlmAdapter, LlmError, contentHasImage, offloadedImageText, projectOffloadedImages, requestImageHandleText,
   requiredImageOffload, type ContentBlock, type GenerateOptions, type LlmModelBadge, type LlmModelInfo,
   type LlmResolvedModelInfo, type RequestMessage, type StreamChunk } from "@deepseek-ai/dsh-llm";
-import { generationOptions, messages, type Code } from "../../shared/protocol.ts";
+import { generationOptions, limitText, messages, type Code } from "../../shared/protocol.ts";
 import { request } from "../../client/http.ts";
 import type { Link } from "../../client/link.ts";
 import { runTurn, TurnError, type Done, type WireEvent } from "../../client/turn.ts";
@@ -11,7 +11,7 @@ import { ChunkWriter, failureCode, toPiMessages, type PreparedImage } from "./tr
 type ImageAttachmentRef = Extract<ContentBlock, {type: "image"}>["attachment"];
 
 // A model as C lists it: pi-ai's model fields that matter here.
-export type CModel = {id: string; name?: string; reasoning?: boolean; input?: string[]; contextWindow?: number; maxTokens?: number};
+export type CModel = {id: string; name?: string; reasoning?: boolean; input?: string[]; contextWindow?: number; maxTokens?: number; limit?: unknown};
 // The efforts C passes on, low to high. Codex takes the nearest one a model has.
 export const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
 const MAX_REQUEST_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -82,11 +82,18 @@ export class ATetherAdapter extends LlmAdapter {
 
   providerInfo(provider: string) { return {id: provider, name: "A-tether"}; }
 
+  // A model whose usage limit is reached on C says so in place of "已连接" or "网络不稳",
+  // whether or not the link's state is shown. A C that cannot be reached or refuses A is
+  // said first: the list may be stale.
   async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     const models = await this.refresh();
-    const badge = this.deps.badge?.() === false ? undefined : badgeOf(this.deps.link);
-    return models.map(model => ({provider, id: model.id, name: model.name || model.id, inputModalities: modalities(model),
-      ...(badge ? {badge} : {})}));
+    const link = this.deps.badge?.() === false ? undefined : badgeOf(this.deps.link);
+    return models.map(model => {
+      const limit = limitText(model.limit);
+      const fresh = this.deps.link.state === "ok" || this.deps.link.state === "unstable";
+      const badge = !fresh && link ? link : limit ? {text: limit, tone: "warning" as const} : link;
+      return {provider, id: model.id, name: model.name || model.id, inputModalities: modalities(model), ...(badge ? {badge} : {})};
+    });
   }
 
   async resolveModel(provider: string, id: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {

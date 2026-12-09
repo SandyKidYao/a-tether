@@ -19,12 +19,12 @@ import {codex} from "../src/backends/codex/index.ts";
 import {combine} from "../src/backends/combined.ts";
 import {link} from "../src/client/link.ts";
 import {encodeContext} from "../src/client/turn.ts";
-import {badgeOf, type ATetherAdapter} from "../src/frontends/dsh/adapter.ts";
+import {ATetherAdapter, badgeOf} from "../src/frontends/dsh/adapter.ts";
 import {apply, Config, parseLogin, settingsPath, statusPath, type Context} from "../src/frontends/dsh/index.ts";
 import {provider, toPiMessages} from "../src/frontends/dsh/translate.ts";
 import {runServer} from "../src/server/http.ts";
 import type {Monitor} from "../src/server/monitor.ts";
-import {header, protocol} from "../src/shared/protocol.ts";
+import {header, limitText, protocol} from "../src/shared/protocol.ts";
 import {useHome, writeSettings} from "./helpers.ts";
 
 const claudeFixture = fileURLToPath(new URL("./fixtures/console-claude.mjs", import.meta.url));
@@ -388,6 +388,20 @@ test("S14 a plugin reload where the new instance starts first: heartbeats go on 
   }, "pings after the goodbye, beat after beat");
   assert.equal(client().left, undefined);
   assert.ok(next.adapter);
+});
+
+test("S10 a model whose usage limit is reached on C says so in the picker, unless the link is in trouble", async () => {
+  const limit = {reason: "quota", until: Date.now() + 60 * 60_000};
+  const badges = async (state: "ok" | "unstable" | "down", shown = true) => {
+    const adapter = new ATetherAdapter({link: {state, rtt: undefined} as never, badge: () => shown});
+    adapter.refresh = async () => [{id: "limited", limit}, {id: "free"}];
+    return (await adapter.listModels(provider)).map(m => m.badge);
+  };
+  const said = {text: limitText(limit)!, tone: "warning"};
+  assert.deepEqual(await badges("ok"), [said, {text: "已连接", tone: "success"}]);
+  assert.deepEqual(await badges("unstable"), [said, {text: "网络不稳", tone: "warning"}], "an unstable link still lists C's models of now");
+  assert.deepEqual(await badges("down"), [badgeOf({state: "down"}), badgeOf({state: "down"})], "C's list may be stale");
+  assert.deepEqual(await badges("ok", false), [said, undefined], "statusBadge hides the link's state, not the limit");
 });
 
 test("S12 the tag beside the models says the link's state, never a delay that would go stale", () => {

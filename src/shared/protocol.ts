@@ -6,7 +6,8 @@ export const api = "a-tether-v1";
 export const defaultUrl = "http://127.0.0.1:7310";
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 // Both ends send this header on every request and response and refuse any other
-// value, so A and C must be upgraded together. Bump it on any wire change.
+// value, so A and C must be upgraded together. Bump it on any wire change an older end
+// cannot simply ignore; a new optional field it can.
 export const protocol = "5";
 export const header = {
   protocol: "a-tether-protocol",
@@ -81,6 +82,25 @@ export const backendLabel = (value: unknown) => typeof value === "string" && /^[
 export function errorMessage(code: unknown, backend?: unknown) {
   const text = typeof code === "string" && Object.hasOwn(messages, code) ? messages[code as Code] : messages.backend;
   return text.replaceAll("{backend}", backendLabel(backend) ?? "模型 CLI（Claude Code 或 Codex）");
+}
+
+// A model of /v1/models whose backend's usage limit is reached carries this. Optional,
+// so an older A ignores it and the protocol stays the same. reason "credits": only paid
+// credits are left and C is set not to use them (server.allowUsageCredits). until is
+// when the limit resets, in milliseconds since the epoch, when the CLI said so.
+export type ModelLimit = {reason: "quota" | "credits"; until?: number};
+// A model's limit as the text Pi and DSH show beside it, with the reset time in A's
+// local time; undefined for a model without one.
+export function limitText(limit: unknown, now = new Date()) {
+  const {reason, until} = (limit ?? {}) as Partial<ModelLimit>;
+  if (reason !== "quota" && reason !== "credits") return undefined;
+  const parts = ["额度已用完", ...(reason === "credits" ? ["未开额外付费"] : [])];
+  if (typeof until === "number" && Number.isFinite(until)) {
+    const at = new Date(until);
+    const time = `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+    parts.push((at.toDateString() === now.toDateString() ? "" : `${at.getMonth() + 1}月${at.getDate()}日 `) + time + " 恢复");
+  }
+  return parts.join("，");
 }
 
 // A reply without the protocol header did not come from A-tether: a proxy, a tunnel,

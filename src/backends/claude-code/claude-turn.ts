@@ -5,6 +5,8 @@ import {transcript} from "./transcript.ts";
 import {messageKey, normalizeMessages} from "../history.ts";
 import {loadSettings} from "../../shared/settings.ts";
 import type {Lease} from "../backend.ts";
+import {Limits} from "../limits.ts";
+import type {ModelLimit} from "../../shared/protocol.ts";
 
 // Claude Code adds an Environment section about C (its temporary directory, OS, date)
 // even with a replaced system prompt; without this note the model mistakes it for A.
@@ -12,6 +14,20 @@ const instructions = "You are the assistant in a Pi conversation. Pi runs on com
   "When a user message holds JSON records, they are the earlier conversation in chronological order: continue from the last record. " +
   "The Environment section of this prompt describes the machine that hosts this model process, not computer A. " +
   "For paths, the working directory and the platform, follow Pi's instructions, such as its <cwd>.";
+
+// Claude Code's usage limits as its rate_limit_event reports them with each request.
+export const claudeLimits = new Limits();
+// These windows are the whole account's; others, such as seven_day_opus, cover a family
+// of models, so they are kept for the model that met them.
+const accountWindows = new Set(["five_hour", "seven_day"]);
+// The limit a rate_limit_event reports, if any, and whether it covers the whole account.
+// Overage C may not use comes first: Claude reports it as allowed.
+export function claudeLimit(info: any, allowUsageCredits: boolean): {limit?: ModelLimit; account: boolean} {
+  const at = typeof info?.resetsAt === "number" ? {until: info.resetsAt * 1000} : {};
+  if (info?.isUsingOverage && !allowUsageCredits) return {limit: {reason: "credits", ...at}, account: true};
+  const account = info?.rateLimitType === undefined || accountWindows.has(info.rateLimitType);
+  return info?.status === "rejected" ? {limit: {reason: "quota", ...at}, account} : {account};
+}
 
 export function streamClaudeCode(model:Model<string>, context:TranscriptContext, options:SimpleStreamOptions, route = model.id,
     onLease?:(lease:Lease)=>void) {
@@ -208,8 +224,11 @@ export function streamClaudeCode(model:Model<string>, context:TranscriptContext,
             if (!usageFinal && envelope.usage) usage(envelope.usage);
             if (!hasAssistant) throw new Error("Claude did not finish");
             return finish(true);
-          } else if (envelope.type === "rate_limit_event" && envelope.rate_limit_info?.isUsingOverage && !allowUsageCredits) {
-            throw new Error("Claude billing limit");
+          } else if (envelope.type === "rate_limit_event") {
+            const {limit, account} = claudeLimit(envelope.rate_limit_info, allowUsageCredits);
+            if (limit) claudeLimits.set(limit, account ? undefined : route);
+            else { claudeLimits.set(undefined); claudeLimits.set(undefined, route); }
+            if (limit?.reason === "credits") throw new Error("Claude billing limit");
           }
         },
       };

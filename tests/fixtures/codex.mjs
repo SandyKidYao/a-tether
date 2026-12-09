@@ -9,9 +9,11 @@
 //   FAIL kind    fails the turn with that codexErrorInfo
 //   CODE         replies in code mode (a custom `exec` call)
 //   CREDITS      reports a used-up plan with credits left, then replies
+//   LIMITS json  reports that rate-limit snapshot, then replies
 //   anything else gets "echo: <text>"
-// A turn started without input continues after injected tool results. Everything it
-// receives is appended to $TEST_LOG.
+// A turn started without input continues after injected tool results. account/rateLimits/read
+// answers $TEST_CODEX_LIMITS (JSON); without it the method is unknown, as in an older Codex.
+// Everything it receives is appended to $TEST_LOG.
 import {appendFileSync, existsSync, lstatSync, readdirSync, readlinkSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
@@ -91,6 +93,10 @@ async function answer(input) {
     raw({type: "custom_tool_call", id: "ctc", call_id: "call_code", name: "exec", input: "tools.read({})"});
     return done();
   }
+  if (text.startsWith("LIMITS ")) {
+    notify("account/rateLimits/updated", {rateLimits: JSON.parse(text.slice(7))});
+    return say("limits");
+  }
   if (text === "CREDITS") {
     notify("account/rateLimits/updated", {rateLimits: {limitId: "codex", primary: {usedPercent: 100}, secondary: null,
       credits: {hasCredits: true, unlimited: false, balance: "5"}}});
@@ -117,6 +123,9 @@ for await (const line of createInterface({input: process.stdin})) {
       {id: "gpt-test-1", model: "gpt-test-1", displayName: "GPT Test 1", hidden: false, isDefault: true, inputModalities: ["text", "image"], defaultReasoningEffort: "medium",
         supportedReasoningEfforts: efforts(["low", "medium", "high", "xhigh", "max"])},
       {id: "gpt-hidden", model: "gpt-hidden", displayName: "Hidden", hidden: true, isDefault: false, inputModalities: ["text"], supportedReasoningEfforts: []}]}});
+  } else if (method === "account/rateLimits/read" && process.env.TEST_CODEX_LIMITS) {
+    log({event: "limits", params});
+    send({id, result: JSON.parse(process.env.TEST_CODEX_LIMITS)});
   } else if (method === "thread/start") {
     tools = (params.dynamicTools ?? []).map(t => t.name);
     log({event: "thread", model: params.model, ephemeral: params.ephemeral, raw: params.experimentalRawEvents, tools, system: params.baseInstructions});

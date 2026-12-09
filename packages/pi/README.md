@@ -13,4 +13,5 @@ pi install npm:@a-tether/pi       # 把插件装进 Pi，之后在项目目录�
 
 - 令牌和连接地址保存在 `~/.a-tether/settings.json`，默认连接 `http://127.0.0.1:7310`。A 和 C 是同一台电脑时无需 login。
 - 在 Pi 中运行 `/a-tether-status` 检查连接。
+- C 上的额度用完时，`/model` 里那些模型的名字后面写着「（额度已用完，14:00 恢复）」。
 - 完整说明见 [README](https://github.com/SandyKidYao/a-tether#readme)。

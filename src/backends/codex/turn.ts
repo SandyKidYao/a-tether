@@ -8,7 +8,7 @@ import type {Lease} from "../backend.ts";
 import {messageKey, normalizeMessages} from "../history.ts";
 import {admit} from "../pool.ts";
 import {LiveCodex, reuse, type DynamicTool, type End, type Input, type Segment} from "./live.ts";
-import type {CodexModelInfo} from "./process.ts";
+import {codexLimit, codexLimits, type CodexModelInfo} from "./process.ts";
 import {historyItems, userInput} from "./transcript.ts";
 
 const instructions = "You are the assistant in a Pi conversation. Pi runs on computer A, executes the tools you call there and returns their results. " +
@@ -186,10 +186,11 @@ export function streamCodex(model: Model<string>, context: TranscriptContext, op
             return finish(true);
           } else if (method === "error" && params?.willRetry !== true && ours(params)) {
             throw new Error(describe(params?.error) || "Codex error");
-          } else if (method === "account/rateLimits/updated" && !allowUsageCredits) {
-            const limits = params?.rateLimits;
-            const full = [limits?.primary, limits?.secondary].some((w: any) => typeof w?.usedPercent === "number" && w.usedPercent >= 100);
-            if (full && limits?.credits?.hasCredits && !limits.credits.unlimited) throw new Error("Codex billing limit: the plan's limit is used up and further use draws on credits");
+          } else if (method === "account/rateLimits/updated") {
+            const seen = codexLimit(params?.rateLimits, allowUsageCredits);
+            // Another bucket (limitId), such as a model's own, does not speak for the account.
+            if (seen && [undefined, null, "codex"].includes(params?.rateLimits?.limitId)) codexLimits.set(seen.limit);
+            if (seen?.limit?.reason === "credits") throw new Error("Codex billing limit: the plan's limit is used up and further use draws on credits");
           }
           return undefined;
         },
@@ -197,11 +198,14 @@ export function streamCodex(model: Model<string>, context: TranscriptContext, op
     }
   }
   void generate().then(() => {
+    codexLimits.set(undefined); // a model call went through: the account is not limited
     stream.push({type: "done", reason: message.stopReason as "toolUse" | "stop", message});
   }).catch(error => {
     const reason = options.signal?.aborted ? "aborted" : "error";
     message.stopReason = reason;
     message.errorMessage = error instanceof Error ? error.message : "Codex request failed";
+    // Used up with no snapshot to say until when: C reads the limits again soon (./index.ts).
+    if (/usageLimitExceeded/.test(message.errorMessage) && !codexLimits.of(route)) codexLimits.set({reason: "quota"});
     stream.push({type: "error", reason, error: message});
   }).finally(() => stream.end());
   return stream;
